@@ -27,8 +27,8 @@ android {
         applicationId = "com.anonenglish.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.0.0"
+        versionCode = 16
+        versionName = "1.1.0"
         buildConfigField("boolean", "MOCK_WRITING", mockWriting.toString())
         for (key in listOf("BASE_URL", "API_KEY", "MODEL")) {
             buildConfigField("String", "WRITING_$key", setting(key))

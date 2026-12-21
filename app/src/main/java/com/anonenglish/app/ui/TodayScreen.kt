@@ -50,6 +50,8 @@ fun TodayScreen(
     speak: (String) -> Unit,
     openExam: () -> Unit = {},
     openDailyReading: (ExamPaper) -> Unit = {},
+    openDailyListening: (ExamPaper) -> Unit = {},
+    onSpeakDailySentence: () -> Unit = {},
     resetRandomPool: (RandomPoolKind) -> Unit = {},
     openAdaptivePlan: () -> Unit = {},
     openPlacement: () -> Unit = {}
@@ -93,11 +95,14 @@ fun TodayScreen(
             else LocalTextStyle.current.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Default)
         ProvideTextStyle(cardStyle) { Countdown(state) { picking = true } }
         DailyPlan(state, start, editGoal = { editingGoal = true })
-        ExamShortcutCard(state, openExam, openDailyReading)
+        ExamShortcutCard(state, openExam, openDailyReading, openDailyListening)
         review()
         DailySentence(
             sentence = state.dailySentence,
-            speak = speak,
+            speak = {
+                onSpeakDailySentence()
+                speak(it)
+            },
             randomSummary = if (state.randomOrderEnabled) state.dailySentenceSummary else null,
             onResetRandom = if (state.randomOrderEnabled) ({ resetRandomPool(RandomPoolKind.SENTENCES) }) else null
         )
@@ -273,7 +278,8 @@ private fun DailyPlan(state: StudyState, start: () -> Unit, editGoal: () -> Unit
 private fun ExamShortcutCard(
     state: StudyState,
     openExam: () -> Unit,
-    openDailyReading: (ExamPaper) -> Unit = {}
+    openDailyReading: (ExamPaper) -> Unit = {},
+    openDailyListening: (ExamPaper) -> Unit = {}
 ) {
     Panel {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -300,7 +306,7 @@ private fun ExamShortcutCard(
                 Column(Modifier.weight(1f)) {
                     val sum = state.dailyReadingSummary
                     val tag = if (state.randomOrderEnabled && sum != null && sum.totalCount > 0) {
-                        "今日随机阅读 · 第${sum.cycle}轮 (${sum.drawnCount}/${sum.totalCount})"
+                        "今日随机阅读 · 第${sum.cycle}轮（已完成 ${sum.drawnCount}/${sum.totalCount}）"
                     } else "今日推荐阅读"
                     Text(tag, color = AccentColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     Text(
@@ -322,6 +328,34 @@ private fun ExamShortcutCard(
                 }
             }
         }
+        state.dailyListeningPaper?.let { paper ->
+            HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Line)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    val sum = state.dailyListeningSummary
+                    val tag = if (state.randomOrderEnabled && sum != null && sum.totalCount > 0) {
+                        "今日随机听力 · 第${sum.cycle}轮（已完成 ${sum.drawnCount}/${sum.totalCount}）"
+                    } else "今日推荐听力"
+                    Text(tag, color = AccentColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "${paper.shortPeriod} · ${paper.title}（25 题）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = withFeedback { openDailyListening(paper) },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("openDailyListening")
+                ) {
+                    Text("练今日听力", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
     }
 }
 
@@ -340,7 +374,7 @@ fun DailySentence(
                 Subheading("每日一句")
                 if (randomSummary != null && randomSummary.totalCount > 0) {
                     Text(
-                        "今日随机固定 · 第${randomSummary.cycle}轮 (${randomSummary.drawnCount}/${randomSummary.totalCount})",
+                        "今日随机固定 · 第${randomSummary.cycle}轮（已完成 ${randomSummary.drawnCount}/${randomSummary.totalCount}）",
                         color = Muted,
                         fontSize = 11.sp
                     )

@@ -540,7 +540,7 @@ class StudyDatabaseTest {
             val (pinned1Again, _) = repo.dailyPinnedWordIds(CET4, today, wordsDay1, 5)
             assertEquals(pinned1, pinned1Again)
 
-            // Grade the first randomly drawn word via repository: DAO gradingRound matches Round token.
+            // Grade the first randomly drawn word via repository: only actually studied word enters completed set.
             val roundBefore = Round(CET4, today, wordsDay1, 5, pinned1)
             assertEquals(pinned1.first(), roundBefore.current!!.word.id)
             repo.dailyGoal(5)
@@ -550,12 +550,35 @@ class StudyDatabaseTest {
             assertEquals(1, roundAfter.count)
             repo.advance(roundAfter.token)
 
-            // Next day draws fresh unseen words without repeating day 1's drawn set.
+            val (_, summaryAfterOne) = repo.dailyPinnedWordIds(CET4, today, afterAnswer, 5)
+            assertEquals(1, summaryAfterOne.drawnCount)
+
+            // Next day must never repeat the actually studied word, while unstudied words remain eligible.
             val tomorrow = today.plusDays(1)
             val wordsDay2 = repo.words(CET4, day + 1).first()
             val (pinned2, _) = repo.dailyPinnedWordIds(CET4, tomorrow, wordsDay2, 5)
             assertEquals(5, pinned2.size)
-            assertTrue(pinned2.intersect(pinned1.toSet()).isEmpty())
+            assertFalse(pinned1.first() in pinned2)
+
+            // Submitting an empty exam attempt must be rejected and not saved as completed.
+            val blankId = repo.saveExamAttempt(
+                com.anonenglish.app.data.local.ExamAttemptEntity(
+                    paperId = "cet4-202506-1",
+                    paperTitle = "Test Blank",
+                    level = CET4,
+                    mode = ExamMode.CAREFUL.name,
+                    correctCount = 0,
+                    totalCount = 10,
+                    estimatedScore = 0,
+                    maxScore = 142,
+                    durationSeconds = 5,
+                    answersJson = "{}",
+                    completedAt = System.currentTimeMillis()
+                )
+            )
+            assertEquals(-1L, blankId)
+            assertTrue(repo.examAttempts(CET4).first().isEmpty())
+            assertTrue(repo.completedPoolIds(RandomPoolKind.READING_CET4).isEmpty())
 
             // Daily sentence locks within day and advances cycle on manual reset.
             val (sent1, sSum1) = repo.dailySentence(today)

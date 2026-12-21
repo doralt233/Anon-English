@@ -440,24 +440,29 @@ fun ExamSessionScreen(
 
     if (confirmSubmit) {
         val unanswered = state.objectiveQuestionNos.size - state.answeredObjectiveCount
+        val noInput = !state.hasAnyInput
         AlertDialog(
             onDismissRequest = { confirmSubmit = false },
-            title = { Text("确认现在交卷？") },
+            title = { Text(if (noInput) "尚未作答任何题目" else "确认现在交卷？") },
             text = { Text(buildString {
-                if (unanswered > 0) append("客观题还有 $unanswered 题未作答。")
-                if (aiConfig.isOnlineReady && wordCount(state.writingDraft) + wordCount(state.translationDraft) > 0) {
-                    append("交卷后，已填写的作文或译文将发送至 ${aiConfig.model} 批改。")
-                } else append("交卷后将核对答案并保存成绩。")
+                if (noInput) {
+                    append("你还没有选择任何答案或填写内容。直接查看参考答案与解析不会计入「已完成」记录与模考成绩。")
+                } else {
+                    if (unanswered > 0) append("客观题还有 $unanswered 题未作答。")
+                    if (aiConfig.isOnlineReady && wordCount(state.writingDraft) + wordCount(state.translationDraft) > 0) {
+                        append("交卷后，已填写的作文或译文将发送至 ${aiConfig.model} 批改。")
+                    } else append("交卷后将核对答案并保存成绩。")
+                }
             }) },
             confirmButton = {
                 TextButton(onClick = withFeedback {
                     confirmSubmit = false
                     audioPlayer.pause()
                     vm.submit(aiConfig, onSaveAttempt, writingOverride, translationOverride)
-                }) { Text("立即交卷") }
+                }) { Text(if (noInput) "仅看解析" else "立即交卷") }
             },
             dismissButton = {
-                TextButton(onClick = withFeedback { confirmSubmit = false }) { Text("继续检查") }
+                TextButton(onClick = withFeedback { confirmSubmit = false }) { Text(if (noInput) "继续作答" else "继续检查") }
             }
         )
     }
@@ -512,6 +517,16 @@ private fun ScoreSummaryBanner(
             }
         }
         Spacer(Modifier.height(10.dp))
+        if (!state.savedAsCompleted && !state.fromHistory) {
+            Text(
+                "本次未作答题目，仅预览答案与解析，未收入「已完成」记录。",
+                color = examWrongInk,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(6.dp))
+        }
         val uri = androidx.compose.ui.platform.LocalUriHandler.current
         var sourceFailed by remember { mutableStateOf(false) }
         Text("按公开整理版参考答案估分，仅供自测。", color = Muted, fontSize = 12.sp)

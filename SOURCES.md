@@ -69,6 +69,7 @@
 
 - **真题原声音频**：来自底本提供的 14 条 HTTPS MP3 地址，播放时按需流式加载，未打入安装包。降噪功能通过 Media3 在本机解码后实时处理 16 位 PCM，不修改原音频时间轴。
 - **双语精听字幕定位**：应用内 `app/src/main/assets/cues/` 仅保存使用 Wav2Vec2 英文转写与文本匹配自动估算的时间点和分句边界，未逐句人工校听，跳转位置可能存在少量偏移。用户主动点击「加载双语原文」时才从参考页（如[四级 2025.06 第 1 套双语精听页](https://english-exam.lazynote.cn/cet4/sections/listening/2025-06-1/)）读取文本并在当前进程缓存。
+- **联网真人单词发音**：开启「联网真人发音」后，单个英文词与短词组按所选英音或美音按需请求有道词典语音接口（`dict.youdao.com/dictvoice`）并缓存在应用缓存目录，未打入安装包；长句、离线状态或关闭开关时自动回退系统 TTS 或内置离线美音。
 - **内置离线美音**：`app/src/main/assets/voice.pack` 与索引 `voice.tsv` 使用 [CMU Flite](https://github.com/festvox/flite) 的 `cmu_us_slt` 英语音色本地合成，经 libsndfile 编码为独立 Ogg Opus 片段，仅用于无系统英语 TTS 时的朗读辅助，不是考试原声录音。
 
 ## 原创与自编练习

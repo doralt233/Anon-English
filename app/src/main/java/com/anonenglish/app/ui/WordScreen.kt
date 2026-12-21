@@ -385,6 +385,9 @@ fun SettingsDialog(
     setRandomOrderEnabled: (Boolean) -> Unit = {},
     resetRandomPool: (RandomPoolKind) -> Unit = {},
     resetAllRandomPools: () -> Unit = {},
+    updateState: com.anonenglish.app.updater.UpdateUiState? = null,
+    onCheckUpdate: () -> Unit = {},
+    onToggleAutoCheckUpdate: (Boolean) -> Unit = {},
     close: () -> Unit
 ) {
     AlertDialog(onDismissRequest = close, title = { Text("学习设置") }, text = {
@@ -424,11 +427,27 @@ fun SettingsDialog(
             val context = androidx.compose.ui.platform.LocalContext.current
             val prefs = remember { context.getSharedPreferences("voice",0) }
             var offline by remember { mutableStateOf(prefs.getBoolean("offline",false)) }
+            var onlineVoice by remember { mutableStateOf(prefs.getBoolean("online_pronunciation", true)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("联网真人发音（单词英音/美音）", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("联网获取真人英音/美音并自动本地缓存，长句或离线时自动切换系统语音或内置美音。", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+                }
+                Switch(
+                    checked = onlineVoice,
+                    onCheckedChange = {
+                        onlineVoice = it
+                        if (speech != null) speech.setOnlinePronunciationEnabled(it)
+                        else prefs.edit().putBoolean("online_pronunciation", it).apply()
+                    },
+                    modifier = Modifier.testTag("toggleOnlinePronunciation")
+                )
+            }
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Text("优先使用内置美音",Modifier.weight(1f))
                 Switch(offline,{ offline=it; prefs.edit().putBoolean("offline",it).apply() })
             }
-            Text("默认优先系统发音。系统缺少英语语音时自动毫秒级切换内置离线美音，中文仍需系统语音。", color = Muted, fontSize = 13.sp)
+            Text("开启「优先使用内置美音」将跳过联网与系统语音，纯离线统一播放内置美音（不区分英音）。", color = Muted, fontSize = 12.5.sp)
             if (speech != null) {
                 val diag by speech.diagnostics.collectAsStateWithLifecycle()
                 var showEnginePicker by remember { mutableStateOf(false) }
@@ -438,16 +457,19 @@ fun SettingsDialog(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val offlineDesc = if (diag.offlineLoaded) "内置美音已就绪（${diag.offlineCount} 段）" else "内置美音索引加载中"
+                    val onlineDesc = if (diag.onlineEnabled) "联网真人已开（缓存 ${diag.onlineCacheCount} 词）" else "联网真人已关"
+                    val offlineDesc = if (diag.offlineLoaded) "内置美音 ${diag.offlineCount} 段" else "内置美音加载中"
                     val sysDesc = when {
-                        diag.ttsFailed -> "系统语音不可用（自动走内置）"
-                        !diag.ttsReady -> "系统语音待首次唤醒"
-                        diag.usAvailable && diag.ukAvailable -> "系统美音/英音均可用"
-                        diag.usAvailable -> "系统仅美音可用"
-                        diag.ukAvailable -> "系统仅英音可用"
-                        else -> "系统无英语包（自动走内置）"
+                        diag.ttsFailed -> "系统语音不可用"
+                        !diag.ttsReady -> "系统语音待唤醒"
+                        diag.usAvailable && diag.ukAvailable -> "系统英音/美音均可用"
+                        diag.usAvailable -> "系统仅美音（无英音包）"
+                        diag.ukAvailable -> "系统仅英音（无美音包）"
+                        diag.genericEnAvailable -> "系统仅通用英语（未分英美）"
+                        else -> "系统无英语包"
                     }
-                    Text("$offlineDesc · $sysDesc", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text("$onlineDesc · $offlineDesc", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text("系统 TTS：$sysDesc", fontSize = 11.5.sp, color = Muted)
                     val engineLabel = if (diag.selectedEngine.isBlank()) "跟随系统默认"
                         else diag.availableEngines.firstOrNull { it.packageName == diag.selectedEngine }?.label ?: diag.selectedEngine
                     Text("当前系统引擎：$engineLabel", fontSize = 11.sp, color = Muted)
@@ -457,7 +479,7 @@ fun SettingsDialog(
                     if (diag.lastErrorCategory.isNotBlank()) {
                         Text("状态提示：${diag.lastErrorCategory}", fontSize = 11.sp, color = Color(0xFF9B372D))
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(
                             onClick = withFeedback { speech.speak("improve") },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -476,6 +498,13 @@ fun SettingsDialog(
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier.heightIn(min = 28.dp).testTag("voiceSelectEngine")
                         ) { Text("切换引擎", fontSize = 12.sp) }
+                        if (diag.onlineCacheCount > 0) {
+                            TextButton(
+                                onClick = withFeedback { speech.clearOnlineCache() },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.heightIn(min = 28.dp)
+                            ) { Text("清缓存", fontSize = 12.sp) }
+                        }
                     }
                 }
                 if (showEnginePicker) {
@@ -535,7 +564,7 @@ fun SettingsDialog(
                     Column(Modifier.weight(1f).padding(end = 8.dp)) {
                         Text("单词、句子与阅读每日随机抽取", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                         Text(
-                            "每日随机抽取一次并在当天固定，抽过的不会重复，全部学完后自动新一轮（可随时重新开始，不影响打卡记录）。",
+                            "每日随机抽取并在当天固定，仅将实际背过或提交作答的内容计入已完成；当天未学习不会算作完成（可随时重开新一轮，不影响打卡记录）。",
                             color = Muted,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
@@ -552,8 +581,9 @@ fun SettingsDialog(
                     val poolRows = listOfNotNull(
                         state.dailyWordsSummary,
                         state.dailySentenceSummary,
-                        state.dailyLessonSummary,
-                        state.dailyReadingSummary
+                        state.dailyReadingSummary,
+                        state.dailyListeningSummary,
+                        state.dailyLessonSummary
                     )
                     Column(
                         Modifier.fillMaxWidth().background(SoftAccent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
@@ -563,7 +593,7 @@ fun SettingsDialog(
                         poolRows.forEach { sum ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    "${sum.kind.label} · 第${sum.cycle}轮 (${sum.drawnCount}/${sum.totalCount})",
+                                    "${sum.kind.label} · 第${sum.cycle}轮（已完成 ${sum.drawnCount}/${sum.totalCount}）",
                                     Modifier.weight(1f),
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -604,6 +634,57 @@ fun SettingsDialog(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("配置 AI 接口与模型", fontWeight = FontWeight.Bold)
+            }
+            if (updateState != null) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Line)
+                Subheading("应用更新")
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "当前版本 ${updateState.currentVersion} · 自动通过多线路加速源检查 GitHub 新版本",
+                    color = Muted,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("启动时自动检查更新", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text("每 6 小时最多静默检查一次，离线或无新版本不打扰", color = Muted, fontSize = 12.sp)
+                    }
+                    Switch(
+                        checked = updateState.autoCheckEnabled,
+                        onCheckedChange = onToggleAutoCheckUpdate,
+                        modifier = Modifier.testTag("toggleAutoUpdateCheck")
+                    )
+                }
+                if (!updateState.statusText.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        updateState.statusText,
+                        color = if (updateState.statusIsError) Color(0xFFA53142) else AccentColor,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        enabled = !updateState.checking,
+                        onClick = withFeedback(onCheckUpdate),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("checkAppUpdate")
+                    ) {
+                        if (updateState.checking) {
+                            CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(if (updateState.checking) "检查中…" else "检查更新", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = withFeedback { openExternalUrl(context, updateState.releasesPageUrl) },
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("发布页", fontSize = 13.sp) }
+                }
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Line)
             Subheading("使用帮助")

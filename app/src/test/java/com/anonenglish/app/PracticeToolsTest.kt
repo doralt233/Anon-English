@@ -165,28 +165,43 @@ class PracticeToolsTest {
         val day1 = drawDailyItems(pool, count = 2, today = 100L, state = DailyDrawState(), rng = rng)
         assertEquals(2, day1.lockedIds.size)
         assertEquals(1, day1.cycle)
+        // Unstudied items must NOT be counted as completed merely by being drawn.
+        assertTrue(day1.drawnIds.isEmpty())
 
         // Same day repeated draw stays locked in exact order.
         val day1Again = drawDailyItems(pool, count = 2, today = 100L, state = day1, rng = kotlin.random.Random(999))
         assertEquals(day1.lockedIds, day1Again.lockedIds)
+        assertTrue(day1Again.drawnIds.isEmpty())
 
         // Raising daily count on same day keeps existing prefix and appends non-repeating extras.
         val day1Expanded = drawDailyItems(pool, count = 3, today = 100L, state = day1Again, rng = rng)
         assertEquals(day1.lockedIds, day1Expanded.lockedIds.take(2))
         assertEquals(3, day1Expanded.lockedIds.distinct().size)
+        assertTrue(day1Expanded.drawnIds.isEmpty())
+
+        // Only after marking day1's 3 items actually completed do they enter drawnIds and stay excluded on day 2.
+        val day1Completed = markCompletedItems(day1Expanded, day1Expanded.lockedIds, pool)
+        assertEquals(3, day1Completed.drawnIds.size)
 
         // Day 2 draws remaining unseen 3 items with zero overlap.
-        val day2 = drawDailyItems(pool, count = 3, today = 101L, state = day1Expanded, rng = rng)
+        val day2 = drawDailyItems(pool, count = 3, today = 101L, state = day1Completed, rng = rng)
         assertEquals(3, day2.lockedIds.size)
         assertTrue(day2.lockedIds.intersect(day1Expanded.lockedIds.toSet()).isEmpty())
-        assertEquals(6, day2.drawnIds.size)
+        assertEquals(3, day2.drawnIds.size) // Day 2 not completed yet
         assertEquals(1, day2.cycle)
 
-        // Day 3 pool exhausted -> automatically starts cycle 2.
-        val day3 = drawDailyItems(pool, count = 2, today = 102L, state = day2, rng = rng)
+        // Complete Day 2 as well -> Day 3 pool exhausted -> automatically starts cycle 2.
+        val day2Completed = markCompletedItems(day2, day2.lockedIds, pool)
+        assertEquals(6, day2Completed.drawnIds.size)
+        val day3 = drawDailyItems(pool, count = 2, today = 102L, state = day2Completed, rng = rng)
         assertEquals(2, day3.cycle)
         assertEquals(2, day3.lockedIds.size)
-        assertEquals(day3.lockedIds, day3.drawnIds)
+        assertTrue(day3.drawnIds.isEmpty())
+
+        // Pruning removes any item without real completion backing.
+        val withFake = markCompletedItems(day3, listOf("item_1", "item_2"), pool)
+        val pruned = pruneUncompletedItems(withFake, setOf("item_1"))
+        assertEquals(listOf("item_1"), pruned.drawnIds)
 
         // Manual reset immediately clears drawn history and increments cycle.
         val cleared = resetDailyDraw(day3)
@@ -197,5 +212,56 @@ class PracticeToolsTest {
         // Expanded daily sentences pool has 30 distinct IDs.
         assertEquals(30, dailySentences.size)
         assertEquals(30, dailySentences.map { it.first }.distinct().size)
+    }
+
+    @Test fun onlinePronunciationCandidateUrlCacheAndPayloadValidation() {
+        assertTrue(isOnlinePronunciationCandidate("improve", Locale.US))
+        assertTrue(isOnlinePronunciationCandidate("pay attention to", Locale.UK))
+        assertFalse(isOnlinePronunciationCandidate("This is a much longer sentence that should use system TTS or offline pack.", Locale.US))
+        assertFalse(isOnlinePronunciationCandidate("中文测试", Locale.CHINA))
+
+        assertTrue(onlinePronunciationUrl("improve", Accent.UK).endsWith("audio=improve&type=1"))
+        assertTrue(onlinePronunciationUrl("improve", Accent.US).endsWith("audio=improve&type=2"))
+
+        val fakeMp3 = ByteArray(512).apply {
+            this[0] = 'I'.code.toByte()
+            this[1] = 'D'.code.toByte()
+            this[2] = '3'.code.toByte()
+        }
+        val fakeHtml = "<html><body>404 Not Found</body></html>".repeat(20).toByteArray()
+        assertTrue(isLikelyAudioPayload(fakeMp3))
+        assertFalse(isLikelyAudioPayload(fakeHtml))
+        assertFalse(isLikelyAudioPayload(ByteArray(32)))
+
+        val tmpDir = java.nio.file.Files.createTempDirectory("pron-cache-test").toFile()
+        try {
+            var fetchCount = 0
+            val cache = OnlinePronunciationCache(tmpDir) { url ->
+                fetchCount++
+                if ("type=1" in url) fakeMp3 else fakeMp3.copyOf().apply { this[4] = 9 }
+            }
+            val ukFirst = cache.getOrFetch("Improve", Accent.UK)
+            assertNotNull(ukFirst)
+            assertFalse(ukFirst!!.fromCache)
+            assertEquals(1, fetchCount)
+
+            val ukSecond = cache.getOrFetch("improve", Accent.UK)
+            assertNotNull(ukSecond)
+            assertTrue(ukSecond!!.fromCache)
+            assertEquals(1, fetchCount)
+
+            // US accent is cached separately from UK accent.
+            val usFirst = cache.getOrFetch("improve", Accent.US)
+            assertNotNull(usFirst)
+            assertFalse(usFirst!!.fromCache)
+            assertEquals(2, fetchCount)
+            assertEquals(2, cache.cachedCount())
+            assertTrue(ukFirst.file.absolutePath != usFirst.file.absolutePath)
+
+            assertEquals(2, cache.clear())
+            assertEquals(0, cache.cachedCount())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 }

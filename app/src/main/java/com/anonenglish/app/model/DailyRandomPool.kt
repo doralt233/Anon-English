@@ -9,8 +9,9 @@ import kotlin.random.Random
 /**
  * Persistent state for a single daily-locked, non-repeating random study pool.
  * - Within the same calendar day (`lockedDay == today`), the drawn items stay fixed in order.
- * - Across days, items in `drawnIds` are excluded until the pool is exhausted (auto-starting a new cycle)
- *   or the user explicitly resets the pool.
+ * - `drawnIds` tracks ONLY items the learner actually studied or submitted, so unstudied days never
+ *   count as completed. Across days, completed items are excluded until the pool is exhausted
+ *   (auto-starting a new cycle) or the user explicitly resets the pool.
  */
 @Serializable
 data class DailyDrawState(
@@ -24,14 +25,17 @@ enum class RandomPoolKind(val prefKey: String, val label: String) {
     WORDS_CET4("words_cet4", "四级每日新词"),
     WORDS_CET6("words_cet6", "六级每日新词"),
     SENTENCES("sentences", "每日一句"),
-    LESSONS("lessons", "精读文章"),
-    READING_CET4("reading_cet4", "四级真题阅读"),
-    READING_CET6("reading_cet6", "六级真题阅读"),
+    LESSONS("lessons", "入门示例"),
+    READING_CET4("reading_cet4", "四级真题精读"),
+    READING_CET6("reading_cet6", "六级真题精读"),
+    LISTENING_CET4("listening_cet4", "四级真题听力"),
+    LISTENING_CET6("listening_cet6", "六级真题听力"),
     SHADOWING("shadowing", "跟读句子");
 
     companion object {
         fun wordsFor(level: Level): RandomPoolKind = if (level == Level.CET6) WORDS_CET6 else WORDS_CET4
         fun readingFor(level: Level): RandomPoolKind = if (level == Level.CET6) READING_CET6 else READING_CET4
+        fun listeningFor(level: Level): RandomPoolKind = if (level == Level.CET6) LISTENING_CET6 else LISTENING_CET4
     }
 }
 
@@ -48,7 +52,8 @@ fun drawDailyItems(
     count: Int,
     today: Long,
     state: DailyDrawState,
-    rng: Random = Random.Default
+    rng: Random = Random.Default,
+    markDrawnOnPick: Boolean = false
 ): DailyDrawState {
     val uniqueAll = allIds.distinct()
     if (uniqueAll.isEmpty() || count <= 0) {
@@ -60,7 +65,8 @@ fun drawDailyItems(
     if (state.lockedDay == today) {
         val kept = state.lockedIds.filter { it in validSet }.distinct()
         val keptSet = kept.toHashSet()
-        val cleanedDrawn = (state.drawnIds.filter { it in validSet } + kept).distinct()
+        val validCompleted = state.drawnIds.filter { it in validSet }.distinct()
+        val cleanedDrawn = if (markDrawnOnPick) (validCompleted + kept).distinct() else validCompleted
         if (kept.size >= want) {
             return state.copy(lockedDay = today, lockedIds = kept, drawnIds = cleanedDrawn)
         }
@@ -72,7 +78,7 @@ fun drawDailyItems(
             return state.copy(
                 lockedDay = today,
                 lockedIds = kept + extra,
-                drawnIds = (cleanedDrawn + extra).distinct()
+                drawnIds = if (markDrawnOnPick) (cleanedDrawn + extra).distinct() else validCompleted
             )
         }
         val firstPart = remaining.shuffled(rng)
@@ -83,7 +89,7 @@ fun drawDailyItems(
         return DailyDrawState(
             lockedDay = today,
             lockedIds = kept + firstPart + secondPart,
-            drawnIds = (kept + secondPart).distinct(),
+            drawnIds = if (markDrawnOnPick) (kept + secondPart).distinct() else emptyList(),
             cycle = state.cycle + 1
         )
     }
@@ -97,13 +103,13 @@ fun drawDailyItems(
         return DailyDrawState(
             lockedDay = today,
             lockedIds = picked,
-            drawnIds = (validDrawn + picked).distinct(),
+            drawnIds = if (markDrawnOnPick) (validDrawn + picked).distinct() else validDrawn,
             cycle = state.cycle.coerceAtLeast(1)
         )
     }
     if (remaining.isEmpty()) {
         val picked = uniqueAll.shuffled(rng).take(want)
-        val nextCycle = if (state.drawnIds.isNotEmpty() || state.lockedDay != Long.MIN_VALUE) {
+        val nextCycle = if (validDrawn.isNotEmpty()) {
             state.cycle + 1
         } else {
             state.cycle.coerceAtLeast(1)
@@ -111,7 +117,7 @@ fun drawDailyItems(
         return DailyDrawState(
             lockedDay = today,
             lockedIds = picked,
-            drawnIds = picked,
+            drawnIds = if (markDrawnOnPick) picked else emptyList(),
             cycle = nextCycle
         )
     }
@@ -123,9 +129,30 @@ fun drawDailyItems(
     return DailyDrawState(
         lockedDay = today,
         lockedIds = tail + freshPicked,
-        drawnIds = freshPicked,
-        cycle = state.cycle + 1
+        drawnIds = if (markDrawnOnPick) freshPicked else validDrawn,
+        cycle = if (markDrawnOnPick) state.cycle + 1 else state.cycle.coerceAtLeast(1)
     )
+}
+
+fun markCompletedItems(
+    state: DailyDrawState,
+    completedIds: Collection<String>,
+    validIds: Collection<String>? = null
+): DailyDrawState {
+    if (completedIds.isEmpty()) return state
+    val validSet = validIds?.toHashSet()
+    val merged = (state.drawnIds + completedIds)
+        .filter { it.isNotBlank() && (validSet == null || it in validSet) }
+        .distinct()
+    return if (merged == state.drawnIds) state else state.copy(drawnIds = merged)
+}
+
+fun pruneUncompletedItems(
+    state: DailyDrawState,
+    actualCompletedIds: Set<String>
+): DailyDrawState {
+    val kept = state.drawnIds.filter { it in actualCompletedIds }.distinct()
+    return if (kept == state.drawnIds) state else state.copy(drawnIds = kept)
 }
 
 fun resetDailyDraw(state: DailyDrawState): DailyDrawState = DailyDrawState(
@@ -162,10 +189,11 @@ class DailyRandomStore(
         kind: RandomPoolKind,
         allIds: List<String>,
         count: Int,
-        today: Long
+        today: Long,
+        markDrawnOnPick: Boolean = false
     ): Pair<DailyDrawState, DailyRandomSummary> = synchronized(lock) {
         val current = readState(kind)
-        val updated = drawDailyItems(allIds, count, today, current, rng)
+        val updated = drawDailyItems(allIds, count, today, current, rng, markDrawnOnPick = markDrawnOnPick)
         if (updated != current) {
             preferences.edit().putString(prefKey(kind), json.encodeToString(updated)).apply()
         }
@@ -178,6 +206,31 @@ class DailyRandomStore(
             lockedCount = updated.lockedIds.size
         )
         updated to summary
+    }
+
+    fun markCompleted(kind: RandomPoolKind, ids: Collection<String>, validIds: Collection<String>? = null) = synchronized(lock) {
+        if (ids.isEmpty()) return@synchronized
+        val current = readState(kind)
+        val updated = markCompletedItems(current, ids, validIds)
+        if (updated != current) {
+            preferences.edit().putString(prefKey(kind), json.encodeToString(updated)).apply()
+        }
+    }
+
+    fun pruneUncompleted(kind: RandomPoolKind, actualCompletedIds: Set<String>) = synchronized(lock) {
+        val current = readState(kind)
+        val updated = pruneUncompletedItems(current, actualCompletedIds)
+        if (updated != current) {
+            preferences.edit().putString(prefKey(kind), json.encodeToString(updated)).apply()
+        }
+    }
+
+    fun replaceCompleted(kind: RandomPoolKind, actualCompletedIds: Collection<String>) = synchronized(lock) {
+        val current = readState(kind)
+        val clean = actualCompletedIds.filter { it.isNotBlank() }.distinct()
+        if (current.drawnIds != clean) {
+            preferences.edit().putString(prefKey(kind), json.encodeToString(current.copy(drawnIds = clean))).apply()
+        }
     }
 
     fun summary(kind: RandomPoolKind, totalCount: Int): DailyRandomSummary = synchronized(lock) {

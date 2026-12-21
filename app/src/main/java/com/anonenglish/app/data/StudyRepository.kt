@@ -64,6 +64,9 @@ interface StudyRepository {
     fun dailySentence(today: LocalDate): Pair<Sentence, DailyRandomSummary>
     fun dailyLessonIndex(today: LocalDate): Pair<Int, DailyRandomSummary>
     fun dailyReadingPaper(level: Level, today: LocalDate): Pair<ExamPaper?, DailyRandomSummary>
+    fun dailyListeningPaper(level: Level, today: LocalDate): Pair<ExamPaper?, DailyRandomSummary>
+    fun completedPoolIds(kind: RandomPoolKind): Set<String>
+    fun markRandomCompleted(kind: RandomPoolKind, id: String)
     fun resetRandomPool(kind: RandomPoolKind)
     fun resetAllRandomPools(level: Level)
 }
@@ -109,8 +112,43 @@ class RoomStudyRepository(
                     preferences.edit().putInt("vocab_catalog_ver", VocabCatalog.CATALOG_VERSION).apply()
                 }
             }
+            if (preferences.getInt("completion_guard_ver", 0) < 1) {
+                withContext(Dispatchers.IO) {
+                    reconcileLegacyCompletedPools()
+                    preferences.edit().putInt("completion_guard_ver", 1).apply()
+                }
+            }
             initialized = true
         }
+    }
+
+    private fun hasActualAnswers(answersJson: String): Boolean {
+        val snapshot = runCatching {
+            providerJson.decodeFromString<ExamAnswersSnapshot>(answersJson)
+        }.getOrNull() ?: return false
+        return snapshot.objective.values.any { it.isNotBlank() } ||
+            snapshot.writingDraft.trim().isNotEmpty() ||
+            snapshot.translationDraft.trim().isNotEmpty()
+    }
+
+    private suspend fun reconcileLegacyCompletedPools() {
+        for (level in Level.entries) {
+            val attempts = dao.snapshotAttempts(level).filter { hasActualAnswers(it.answersJson) }
+            val doneReading = attempts.filter {
+                val m = ExamMode.fromName(it.mode)
+                m == ExamMode.CAREFUL || m == ExamMode.MOCK_READING || m == ExamMode.MOCK_FULL
+            }.map { it.paperId }.distinct()
+            val doneListening = attempts.filter {
+                val m = ExamMode.fromName(it.mode)
+                m == ExamMode.LISTENING || m == ExamMode.MOCK_FULL
+            }.map { it.paperId }.distinct()
+            randomStore.replaceCompleted(RandomPoolKind.readingFor(level), doneReading)
+            randomStore.replaceCompleted(RandomPoolKind.listeningFor(level), doneListening)
+        }
+        // Unverified legacy auto-drawn markers for non-DB pools are cleared so untouched items are not marked done.
+        randomStore.replaceCompleted(RandomPoolKind.SENTENCES, emptyList())
+        randomStore.replaceCompleted(RandomPoolKind.LESSONS, emptyList())
+        randomStore.replaceCompleted(RandomPoolKind.SHADOWING, emptyList())
     }
 
     // Reserved for an explicit future sync. Local study never waits for the network.
@@ -279,13 +317,19 @@ class RoomStudyRepository(
         return randomStore.peekLockedIds(RandomPoolKind.wordsFor(level), day).mapNotNull { it.toLongOrNull() }
     }
 
-    override suspend fun answer(turn: Turn, rating: Rating) =
+    override suspend fun answer(turn: Turn, rating: Rating) {
         dao.answer(turn, rating, dailyGoal(), lockedWordIdsFor(turn.level, turn.day))
+        if (rating != Rating.UNKNOWN) {
+            randomStore.markCompleted(RandomPoolKind.wordsFor(turn.level), listOf(turn.wordId.toString()))
+        }
+    }
     override suspend fun advance(turn: Turn) =
         dao.advance(turn, dailyGoal(), lockedWordIdsFor(turn.level, turn.day))
     override suspend fun dismissSummary(day: Long, level: Level) = dao.dismissSummary(day, level)
-    override suspend fun bookmark(level: Level, word: String, sentence: LessonLine) =
-        dao.bookmark(level, word, glossary.getValue(word.lowercase()), sentence)
+    override suspend fun bookmark(level: Level, word: String, sentence: LessonLine) {
+        val meaning = glossary[word.lowercase()] ?: "生词本收藏词"
+        dao.bookmark(level, word, meaning, sentence)
+    }
     override suspend fun bookmarkWord(wordId: Long) = dao.bookmarkExisting(wordId)
     override suspend fun importNotebookWords(level: Level, entries: List<Pair<String, String>>, source: String): List<Long> =
         entries.mapNotNull { (en, meaning) ->
@@ -305,7 +349,18 @@ class RoomStudyRepository(
     override fun examPapers(level: Level): List<ExamPaper> = exams.papers(level)
     override fun examPaper(id: String): ExamPaper? = exams.paper(id)
     override fun examAttempts(level: Level): Flow<List<ExamAttemptEntity>> = dao.observeAttempts(level)
-    override suspend fun saveExamAttempt(attempt: ExamAttemptEntity): Long = dao.saveAttempt(attempt)
+    override suspend fun saveExamAttempt(attempt: ExamAttemptEntity): Long {
+        if (!hasActualAnswers(attempt.answersJson)) return -1L
+        val rowId = dao.saveAttempt(attempt)
+        val mode = ExamMode.fromName(attempt.mode)
+        if (mode == ExamMode.CAREFUL || mode == ExamMode.MOCK_READING || mode == ExamMode.MOCK_FULL) {
+            randomStore.markCompleted(RandomPoolKind.readingFor(attempt.level), listOf(attempt.paperId))
+        }
+        if (mode == ExamMode.LISTENING || mode == ExamMode.MOCK_FULL) {
+            randomStore.markCompleted(RandomPoolKind.listeningFor(attempt.level), listOf(attempt.paperId))
+        }
+        return rowId
+    }
     override suspend fun deleteExamAttempt(id: Long) = dao.deleteAttempt(id)
 
     override fun randomOrderEnabled(): Boolean = randomStore.isEnabled()
@@ -322,6 +377,11 @@ class RoomStudyRepository(
     ): Pair<List<Long>, DailyRandomSummary> {
         val day = today.toEpochDay()
         val kind = RandomPoolKind.wordsFor(level)
+        val actuallyLearnedIds = words.filter {
+            it.word.active && !it.skipped && it.last != null && it.last.rating != Rating.UNKNOWN
+        }.map { it.word.id.toString() }.toSet()
+        // Never treat unstudied words as completed in the random pool.
+        randomStore.pruneUncompleted(kind, actuallyLearnedIds)
         val poolIds = words.filter {
             it.word.active && !it.skipped && (it.last == null || it.last.day == day)
         }.map { it.word.id.toString() }
@@ -329,7 +389,8 @@ class RoomStudyRepository(
             return emptyList<Long>() to randomStore.summary(kind, poolIds.size)
         }
         val (st, summary) = randomStore.drawForDay(kind, poolIds, goal.coerceIn(MIN_DAILY_GOAL, MAX_DAILY_GOAL), day)
-        return st.lockedIds.mapNotNull { it.toLongOrNull() } to summary
+        val totalActive = words.count { it.word.active && !it.skipped }.coerceAtLeast(poolIds.size)
+        return st.lockedIds.mapNotNull { it.toLongOrNull() } to summary.copy(totalCount = totalActive)
     }
 
     override fun dailySentence(today: LocalDate): Pair<Sentence, DailyRandomSummary> {
@@ -373,6 +434,30 @@ class RoomStudyRepository(
         return paper to summary
     }
 
+    override fun dailyListeningPaper(level: Level, today: LocalDate): Pair<ExamPaper?, DailyRandomSummary> {
+        val day = today.toEpochDay()
+        val kind = RandomPoolKind.listeningFor(level)
+        val papers = exams.papers(level).distinctBy { it.listening.audioUrl.ifBlank { it.id } }
+        val ids = papers.map { it.id }
+        if (papers.isEmpty()) {
+            return null to DailyRandomSummary(kind, 0, 0, 1, 0)
+        }
+        if (!randomStore.isEnabled()) {
+            return papers.first() to randomStore.summary(kind, ids.size)
+        }
+        val (st, summary) = randomStore.drawForDay(kind, ids, 1, day)
+        val pickedId = st.lockedIds.firstOrNull()
+        val paper = papers.firstOrNull { it.id == pickedId } ?: papers.first()
+        return paper to summary
+    }
+
+    override fun completedPoolIds(kind: RandomPoolKind): Set<String> =
+        randomStore.readState(kind).drawnIds.toSet()
+
+    override fun markRandomCompleted(kind: RandomPoolKind, id: String) {
+        if (id.isNotBlank()) randomStore.markCompleted(kind, listOf(id))
+    }
+
     override fun resetRandomPool(kind: RandomPoolKind) {
         randomStore.reset(kind)
     }
@@ -384,6 +469,7 @@ class RoomStudyRepository(
                 RandomPoolKind.SENTENCES,
                 RandomPoolKind.LESSONS,
                 RandomPoolKind.readingFor(level),
+                RandomPoolKind.listeningFor(level),
                 RandomPoolKind.SHADOWING
             )
         )

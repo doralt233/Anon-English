@@ -14,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -36,6 +37,8 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 @Composable
 fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
     val library = LocalLibrary.current
+    val updateVm: com.anonenglish.app.updater.UpdateViewModel = viewModel()
+    val updateState by updateVm.uiState.collectAsStateWithLifecycle()
     val state by vm.state.collectAsStateWithLifecycle()
     val accent by vm.accent.collectAsStateWithLifecycle()
     val style by vm.style.collectAsStateWithLifecycle()
@@ -43,6 +46,7 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
     val showTutorial by vm.showTutorial.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     LaunchedEffect(accent) { speech.changeAccent(accent) }
+    LaunchedEffect(Unit) { updateVm.checkSilentlyIfDue() }
     val notice by library.notice.collectAsStateWithLifecycle()
     val navigator = rememberNavController()
     val entry by navigator.currentBackStackEntryAsState()
@@ -128,6 +132,10 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                             openDailyReading = { paper ->
                                 navigator.navigate("exam_session/${paper.id}/${ExamMode.CAREFUL.name}") { launchSingleTop = true }
                             },
+                            openDailyListening = { paper ->
+                                navigator.navigate("exam_session/${paper.id}/${ExamMode.LISTENING.name}") { launchSingleTop = true }
+                            },
+                            onSpeakDailySentence = { vm.markSentenceStudied(state.dailySentence) },
                             resetRandomPool = vm::resetRandomPool,
                             openAdaptivePlan = { navigator.navigate("adaptive_plan/0") { launchSingleTop = true } },
                             openPlacement = { navigator.navigate("placement") { launchSingleTop = true } }
@@ -232,11 +240,25 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                     }
                     composable(Tab.Skills.name) {
                         SkillsScreen(
-                            state = state, busy = busy, bookmark = vm::bookmark,
-                            speak = speech::speak, player = speech,
+                            state = state,
+                            accent = accent,
+                            busy = busy,
+                            bookmark = vm::bookmark,
+                            bookmarkWord = vm::bookmarkWord,
+                            speak = speech::speak,
+                            player = speech,
+                            loadExamPapers = vm::examPapers,
                             write = { navigator.navigate("writing") { launchSingleTop = true } },
                             openExam = { navigator.navigate("exam_hub") { launchSingleTop = true } },
-                            onResetLessonRandom = { vm.resetRandomPool(com.anonenglish.app.model.RandomPoolKind.LESSONS) }
+                            openExamPaper = { paperId, mode ->
+                                navigator.navigate("exam_session/$paperId/${mode.name}") { launchSingleTop = true }
+                            },
+                            onResetLessonRandom = { vm.resetRandomPool(com.anonenglish.app.model.RandomPoolKind.LESSONS) },
+                            onResetReadingRandom = { vm.resetRandomPool(com.anonenglish.app.model.RandomPoolKind.readingFor(state.level)) },
+                            onResetListeningRandom = { vm.resetRandomPool(com.anonenglish.app.model.RandomPoolKind.listeningFor(state.level)) },
+                            onMarkReadingDone = vm::markSkillReadingCompleted,
+                            onMarkListeningDone = vm::markSkillListeningCompleted,
+                            onMarkLessonDone = vm::markLessonStudied
                         )
                     }
                     composable("writing") {
@@ -411,7 +433,10 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                             speech = speech,
                             setRandomOrderEnabled = vm::setRandomOrderEnabled,
                             resetRandomPool = vm::resetRandomPool,
-                            resetAllRandomPools = vm::resetAllRandomPools
+                            resetAllRandomPools = vm::resetAllRandomPools,
+                            updateState = updateState,
+                            onCheckUpdate = updateVm::checkManually,
+                            onToggleAutoCheckUpdate = updateVm::setAutoCheckEnabled
                         )
                     }
                 }
@@ -420,6 +445,17 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
     }
     if (!state.loading && state.error == null && showTutorial) {
         OnboardingGuideOverlay(onFinish = vm::completeTutorial)
+    }
+    if (updateState.promptRelease != null) {
+        AppUpdateDialog(
+            state = updateState,
+            preferredBrowserUrl = updateVm::preferredBrowserUrl,
+            onStartDownload = updateVm::startDownload,
+            onCancelDownload = updateVm::cancelDownload,
+            onRetryInstall = updateVm::retryInstallAfterPermission,
+            onSkipVersion = updateVm::skipCurrentPromptVersion,
+            onDismiss = updateVm::dismissDialog,
+        )
     }
     }
 }

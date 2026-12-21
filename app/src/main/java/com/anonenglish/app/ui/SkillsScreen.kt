@@ -2,12 +2,15 @@ package com.anonenglish.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -17,17 +20,116 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anonenglish.app.data.glossary
 import com.anonenglish.app.data.lessons
+import com.anonenglish.app.data.local.WordStatus
 import com.anonenglish.app.model.*
 import com.anonenglish.app.ui.components.*
 import com.anonenglish.app.ui.theme.*
 import com.anonenglish.app.viewmodel.StudyState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val skillCorrectBg = Color(0xFFE7F7EF)
+private val skillCorrectInk = Color(0xFF1F7A54)
+private val skillWrongBg = Color(0xFFFFEFEF)
+private val skillWrongInk = Color(0xFFB3382A)
+
+private data class ReadingPassageEntry(
+    val paper: ExamPaper,
+    val passageIndex: Int,
+    val passage: ExamCarefulPassage
+) {
+    val key: String get() = "${paper.id}#$passageIndex"
+    val shortTitle: String get() = "${paper.shortPeriod} 第${paper.setNo}套 · ${passage.label}"
+}
+
+internal data class LookupResult(
+    val word: String,
+    val phonetic: String,
+    val definition: String,
+    val exampleEn: String,
+    val exampleZh: String,
+    val matchedWordId: Long?,
+    val line: LessonLine
+)
+
+internal fun lookupWordInStudyPool(
+    rawWord: String,
+    line: LessonLine,
+    words: List<WordStatus>,
+    accent: Accent,
+    preferGlossary: Boolean = false
+): LookupResult {
+    val clean = rawWord.trim()
+    val lower = clean.lowercase()
+    val gloss = glossary[lower]
+    if (preferGlossary && !gloss.isNullOrBlank()) {
+        return LookupResult(
+            word = clean,
+            phonetic = "",
+            definition = gloss,
+            exampleEn = line.en,
+            exampleZh = line.zh,
+            matchedWordId = null,
+            line = line
+        )
+    }
+    val candidates = buildList {
+        add(lower)
+        if (lower.endsWith("ies") && lower.length > 4) add(lower.dropLast(3) + "y")
+        if (lower.endsWith("es") && lower.length > 3) add(lower.dropLast(2))
+        if (lower.endsWith("s") && lower.length > 3) add(lower.dropLast(1))
+        if (lower.endsWith("ied") && lower.length > 4) add(lower.dropLast(3) + "y")
+        if (lower.endsWith("ed") && lower.length > 3) {
+            add(lower.dropLast(2))
+            add(lower.dropLast(1))
+        }
+        if (lower.endsWith("ing") && lower.length > 5) {
+            val stem = lower.dropLast(3)
+            add(stem)
+            add(stem + "e")
+            if (stem.length >= 2 && stem.last() == stem[stem.lastIndex - 1]) add(stem.dropLast(1))
+        }
+    }.distinct()
+
+    var matched: WordStatus? = null
+    for (cand in candidates) {
+        matched = words.firstOrNull { it.word.english.equals(cand, ignoreCase = true) }
+        if (matched != null) break
+    }
+    if (matched != null) {
+        val w = matched.word
+        val phon = if (accent == Accent.UK) w.ukPhonetic.ifBlank { w.phonetic } else w.phonetic
+        return LookupResult(
+            word = clean,
+            phonetic = phon,
+            definition = w.definition.ifBlank { glossary[lower].orEmpty() },
+            exampleEn = w.example.ifBlank { line.en },
+            exampleZh = w.translation.ifBlank { line.zh },
+            matchedWordId = w.id,
+            line = line
+        )
+    }
+    return LookupResult(
+        word = clean,
+        phonetic = "",
+        definition = gloss ?: "离线词库未收录该词，可听真人发音或用下方 AI 语境讲解。",
+        exampleEn = line.en,
+        exampleZh = line.zh,
+        matchedWordId = null,
+        line = line
+    )
+}
 
 @Composable
 internal fun Segment(labels: List<String>, selected: Int, select: (Int) -> Unit) {
@@ -41,7 +143,15 @@ internal fun Segment(labels: List<String>, selected: Int, select: (Int) -> Unit)
                     activeBorderColor = AccentColor.copy(alpha = .45f), inactiveBorderColor = Muted.copy(alpha = .30f),
                     inactiveContentColor = Muted, inactiveContainerColor = Color.White
                 )
-            ) { Text(label, fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal) }
+            ) {
+                Text(
+                    label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 13.sp,
+                    fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal
+                )
+            }
         }
     }
 }
@@ -49,30 +159,48 @@ internal fun Segment(labels: List<String>, selected: Int, select: (Int) -> Unit)
 @Composable
 fun SkillsScreen(
     state: StudyState,
+    accent: Accent = Accent.US,
     busy: Boolean,
     bookmark: (String, LessonLine) -> Unit,
+    bookmarkWord: (Long) -> Unit = {},
     speak: (String) -> Unit,
     player: SentencePlayer,
+    loadExamPapers: (Level) -> List<ExamPaper> = { emptyList() },
     write: () -> Unit,
     openExam: () -> Unit = {},
-    onResetLessonRandom: () -> Unit = {}
+    openExamPaper: (String, ExamMode) -> Unit = { _, _ -> },
+    onResetLessonRandom: () -> Unit = {},
+    onResetReadingRandom: () -> Unit = {},
+    onResetListeningRandom: () -> Unit = {},
+    onMarkReadingDone: (String) -> Unit = {},
+    onMarkListeningDone: (String) -> Unit = {},
+    onMarkLessonDone: (Int) -> Unit = {}
 ) {
-    var mode by rememberSaveable { mutableIntStateOf(0) }
-    var article by rememberSaveable(state.today.toEpochDay(), state.dailyLessonIndex) {
-        mutableIntStateOf(state.dailyLessonIndex.coerceIn(0, lessons.lastIndex))
+    var mode by rememberSaveable { mutableIntStateOf(0) } // 0: 真题阅读精读, 1: 真题听力精听, 2: 入门示例
+    val papers by produceState<List<ExamPaper>?>(initialValue = null, key1 = state.level) {
+        value = withContext(Dispatchers.IO) { runCatching { loadExamPapers(state.level) }.getOrDefault(emptyList()) }
     }
-    val lesson = lessons[article.coerceIn(0, lessons.lastIndex)]
-    val reading = rememberLazyListState()
-    var sentence by rememberSaveable { mutableIntStateOf(0) }
-    var subtitles by rememberSaveable { mutableIntStateOf(0) }
-    var speed by rememberSaveable { mutableIntStateOf(1) }
+    val allPassages = remember(papers) {
+        papers.orEmpty().flatMap { paper ->
+            paper.careful.mapIndexed { idx, p -> ReadingPassageEntry(paper, idx, p) }
+        }
+    }
+    val listeningPapers = remember(papers) {
+        papers.orEmpty().distinctBy { it.listening.audioUrl.ifBlank { it.id } }
+    }
+
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 Text("听说读写", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                FilledTonalButton(onClick = withFeedback { player.stop(); write() },
-                    contentPadding = PaddingValues(horizontal = 14.dp)) {
+                FilledTonalButton(
+                    onClick = withFeedback { player.stop(); write() },
+                    contentPadding = PaddingValues(horizontal = 14.dp)
+                ) {
                     Icon(Glyphs.Pencil, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("写作/翻译练手", fontWeight = FontWeight.SemiBold)
@@ -83,45 +211,957 @@ fun SkillsScreen(
                     .clip(RoundedCornerShape(16.dp))
                     .background(SoftAccent.copy(alpha = .72f))
                     .clickable(onClick = withFeedback { player.stop(); openExam() })
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         "${state.level.title}真题模拟考试 & 六大专项训练",
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        fontSize = 14.sp, fontWeight = FontWeight.Bold
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                    Text("收录 2023–2025 年 20 套四六级真题，自动阅卷估分", color = Muted, fontSize = 12.sp)
+                    Text("2023–2025 年 20 套四六级真题，自动阅卷与估分", color = Muted, fontSize = 11.5.sp)
                 }
                 Text("进入 →", color = AccentColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
-            Segment(listOf("阅读精读", "听力精听"), mode) {
-                if (mode != it) { player.stop(); mode = it }
+            Segment(listOf("阅读精读", "听力精听", "入门示例"), mode) {
+                if (mode != it) {
+                    player.stop()
+                    mode = it
+                }
             }
-            if (state.randomOrderEnabled && state.dailyLessonSummary != null && state.dailyLessonSummary.totalCount > 0) {
-                val ls = state.dailyLessonSummary
+        }
+
+        val body = Modifier.widthIn(max = 640.dp).fillMaxWidth().weight(1f)
+        when (mode) {
+            0 -> RealReadingSkillTab(
+                modifier = body,
+                state = state,
+                accent = accent,
+                busy = busy,
+                passages = allPassages,
+                loading = papers == null,
+                speak = speak,
+                bookmark = bookmark,
+                bookmarkWord = bookmarkWord,
+                openExamPaper = openExamPaper,
+                onResetRandom = onResetReadingRandom,
+                onMarkReadingDone = onMarkReadingDone
+            )
+            1 -> RealListeningSkillTab(
+                modifier = body,
+                state = state,
+                listeningPapers = listeningPapers,
+                loading = papers == null,
+                openExamPaper = openExamPaper,
+                onResetRandom = onResetListeningRandom,
+                onMarkListeningDone = onMarkListeningDone
+            )
+            else -> StarterLessonsTab(
+                modifier = body,
+                state = state,
+                accent = accent,
+                busy = busy,
+                bookmark = bookmark,
+                bookmarkWord = bookmarkWord,
+                speak = speak,
+                player = player,
+                onResetLessonRandom = onResetLessonRandom,
+                onMarkLessonDone = onMarkLessonDone
+            )
+        }
+    }
+}
+
+@Composable
+private fun RealReadingSkillTab(
+    modifier: Modifier,
+    state: StudyState,
+    accent: Accent,
+    busy: Boolean,
+    passages: List<ReadingPassageEntry>,
+    loading: Boolean,
+    speak: (String) -> Unit,
+    bookmark: (String, LessonLine) -> Unit,
+    bookmarkWord: (Long) -> Unit,
+    openExamPaper: (String, ExamMode) -> Unit,
+    onResetRandom: () -> Unit,
+    onMarkReadingDone: (String) -> Unit
+) {
+    if (loading) {
+        Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    if (passages.isEmpty()) {
+        Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
+            Text("当前暂无真题阅读材料。", color = Muted)
+        }
+        return
+    }
+
+    val defaultIndex = remember(passages, state.dailyReadingPaper?.id) {
+        val targetId = state.dailyReadingPaper?.id
+        passages.indexOfFirst { it.paper.id == targetId }.takeIf { it >= 0 } ?: 0
+    }
+    var selectedIdx by rememberSaveable(state.level.name, state.today.toEpochDay(), defaultIndex) {
+        mutableIntStateOf(defaultIndex)
+    }
+    val safeIdx = selectedIdx.coerceIn(0, passages.lastIndex)
+    val entry = passages[safeIdx]
+    val listState = rememberLazyListState()
+    var showPicker by remember { mutableStateOf(false) }
+    var showPassageText by rememberSaveable(entry.key) { mutableStateOf(true) }
+    var answers by remember(entry.key) { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    var submitted by remember(entry.key) { mutableStateOf(false) }
+    var countedAsDone by remember(entry.key) { mutableStateOf(false) }
+    var showEmptyConfirm by remember(entry.key) { mutableStateOf(false) }
+    var lookup by remember(entry.key) { mutableStateOf<LookupResult?>(null) }
+    LaunchedEffect(submitted) { if (submitted) listState.animateScrollToItem(0) }
+
+    val qs = entry.passage.questions
+    val answeredCount = qs.count { !answers[it.no].isNullOrBlank() }
+    val correctCount = qs.count { answers[it.no]?.equals(it.answer, ignoreCase = true) == true }
+    val paperDone = entry.paper.id in state.completedReadingIds
+    val paragraphs = remember(entry.passage.passage) {
+        entry.passage.passage.split(Regex("\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    Column(modifier) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            if (state.randomOrderEnabled && state.dailyReadingSummary != null && state.dailyReadingSummary.totalCount > 0) {
+                val rs = state.dailyReadingSummary
                 Row(
-                    Modifier.fillMaxWidth().padding(top = 4.dp),
+                    Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        "今日随机精读 · 第${ls.cycle}轮（已抽 ${ls.drawnCount}/${ls.totalCount} 篇）",
+                        "今日随机阅读 · 第${rs.cycle}轮（已完成 ${rs.drawnCount}/${rs.totalCount} 套）",
                         color = Muted,
                         fontSize = 11.5.sp
                     )
                     TextButton(
-                        onClick = withFeedback { player.stop(); onResetLessonRandom() },
+                        onClick = withFeedback(onResetRandom),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                         modifier = Modifier.heightIn(min = 24.dp)
-                    ) { Text("重新随机", fontSize = 11.5.sp) }
+                    ) { Text("重开一轮", fontSize = 11.5.sp) }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(
+                    enabled = safeIdx > 0,
+                    onClick = withFeedback { selectedIdx = safeIdx - 1 },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 34.dp)
+                ) { Text("上一篇", fontSize = 12.sp) }
+                Surface(
+                    onClick = withFeedback { showPicker = true },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White,
+                    modifier = Modifier.weight(1f).heightIn(min = 34.dp).testTag("skillReadingPicker")
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            "${entry.shortTitle} (${safeIdx + 1}/${passages.size})",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AccentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (paperDone) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "已做",
+                                Modifier.background(skillCorrectBg, CircleShape).padding(horizontal = 6.dp, vertical = 1.dp),
+                                color = skillCorrectInk,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                OutlinedButton(
+                    enabled = safeIdx < passages.lastIndex,
+                    onClick = withFeedback { selectedIdx = safeIdx + 1 },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 34.dp).testTag("skillReadingNext")
+                ) { Text("下一篇", fontSize = 12.sp) }
+            }
+        }
+
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().testTag("skillReadingList"),
+            state = listState,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (submitted) {
+                item(key = "score-${entry.key}") {
+                    Panel {
+                        Text(
+                            if (countedAsDone) "本篇核对完成 · 已记入已完成" else "仅预览解析 · 未作答不计入已完成",
+                            color = if (countedAsDone) skillCorrectInk else skillWrongInk,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "答对 $correctCount / ${qs.size} 题（已作答 $answeredCount 题）",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = AccentColor
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = withFeedback {
+                                    answers = emptyMap()
+                                    submitted = false
+                                    countedAsDone = false
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("重做本篇", fontSize = 12.5.sp) }
+                            FilledTonalButton(
+                                onClick = withFeedback { openExamPaper(entry.paper.id, ExamMode.CAREFUL) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("做整套阅读", fontSize = 12.5.sp) }
+                        }
+                    }
+                }
+            }
+
+            item(key = "passage-${entry.key}") {
+                Panel {
+                    Row(
+                        Modifier.fillMaxWidth().clickable(onClick = withFeedback { showPassageText = !showPassageText }),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "${state.level.title}真题精读 · 点词查义/发音",
+                                color = AccentColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(entry.shortTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Text(if (showPassageText) "收起原文" else "展开原文", color = AccentColor, fontSize = 12.5.sp)
+                    }
+                    AnimatedVisibility(showPassageText) {
+                        Column(
+                            Modifier.padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            paragraphs.forEach { para ->
+                                val line = LessonLine(para, "")
+                                LinkedSentence(line, heading = false) { clickedWord, clickedLine ->
+                                    lookup = lookupWordInStudyPool(clickedWord, clickedLine, state.words, accent)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            items(qs, key = { "srq-${entry.key}-${it.no}" }) { q ->
+                SkillChoiceCard(
+                    question = q,
+                    selected = answers[q.no],
+                    submitted = submitted,
+                    tagPrefix = "skill_r",
+                    onChoose = { opt -> answers = answers + (q.no to opt) }
+                )
+            }
+
+            item(key = "submit-${entry.key}") {
+                if (!submitted) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "本篇已作答 $answeredCount / ${qs.size} 题 · 提交后自动核对并显示离线解析",
+                            color = Muted,
+                            fontSize = 12.sp
+                        )
+                        Button(
+                            onClick = withFeedback {
+                                if (answeredCount == 0) {
+                                    showEmptyConfirm = true
+                                } else {
+                                    submitted = true
+                                    countedAsDone = true
+                                    onMarkReadingDone(entry.paper.id)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("skillReadingSubmit"),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Text(
+                                if (answeredCount > 0) "提交核对答案（$answeredCount/${qs.size}）" else "提交核对答案",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                } else if (safeIdx < passages.lastIndex) {
+                    MainAction("下一篇真题精读 →") { selectedIdx = safeIdx + 1 }
+                }
+            }
+        }
+    }
+
+    if (showEmptyConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEmptyConfirm = false },
+            title = { Text("尚未作答任何题目") },
+            text = { Text("本篇阅读还没有选择任何答案。直接看解析不会计入「已完成」记录，避免未学习的日期误算完成。") },
+            confirmButton = {
+                TextButton(onClick = withFeedback {
+                    showEmptyConfirm = false
+                    submitted = true
+                    countedAsDone = false
+                }) { Text("仅看解析") }
+            },
+            dismissButton = {
+                TextButton(onClick = withFeedback { showEmptyConfirm = false }) { Text("继续作答") }
+            }
+        )
+    }
+
+    if (showPicker) {
+        AlertDialog(
+            onDismissRequest = { showPicker = false },
+            title = { Text("选择${state.level.title}真题阅读（${passages.size} 篇）") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    itemsIndexed(passages) { idx, item ->
+                        val isToday = item.paper.id == state.dailyReadingPaper?.id
+                        val done = item.paper.id in state.completedReadingIds
+                        val current = idx == safeIdx
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (current) SoftAccent else Color(0xFFFAF8FA))
+                                .clickable(onClick = withFeedback {
+                                    selectedIdx = idx
+                                    showPicker = false
+                                })
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${idx + 1}. ${item.shortTitle}",
+                                Modifier.weight(1f),
+                                fontSize = 13.sp,
+                                fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                                color = if (current) AccentColor else MaterialTheme.colorScheme.onSurface
+                            )
+                            if (isToday) {
+                                Text(
+                                    "今日",
+                                    Modifier.background(SoftAccent, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
+                                    color = AccentColor,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            if (done) {
+                                Text(
+                                    "已做",
+                                    Modifier.background(skillCorrectBg, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
+                                    color = skillCorrectInk,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = withFeedback { showPicker = false }) { Text("关闭") } }
+        )
+    }
+
+    lookup?.let { info ->
+        val saved = state.mistakes.any { it.word.english.equals(info.word, true) } ||
+            (info.matchedWordId != null && state.mistakes.any { it.word.id == info.matchedWordId })
+        SkillWordSheet(
+            info = info,
+            saved = saved,
+            busy = busy,
+            level = state.level.title,
+            speak = { speak(info.word) },
+            add = {
+                if (info.matchedWordId != null) bookmarkWord(info.matchedWordId)
+                else bookmark(info.word, info.line)
+            },
+            close = { lookup = null }
+        )
+    }
+}
+
+@Composable
+private fun RealListeningSkillTab(
+    modifier: Modifier,
+    state: StudyState,
+    listeningPapers: List<ExamPaper>,
+    loading: Boolean,
+    openExamPaper: (String, ExamMode) -> Unit,
+    onResetRandom: () -> Unit,
+    onMarkListeningDone: (String) -> Unit
+) {
+    if (loading) {
+        Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    if (listeningPapers.isEmpty()) {
+        Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
+            Text("当前暂无真题听力材料。", color = Muted)
+        }
+        return
+    }
+
+    val defaultIndex = remember(listeningPapers, state.dailyListeningPaper?.id) {
+        val targetId = state.dailyListeningPaper?.id
+        listeningPapers.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } ?: 0
+    }
+    var selectedIdx by rememberSaveable(state.level.name, state.today.toEpochDay(), defaultIndex) {
+        mutableIntStateOf(defaultIndex)
+    }
+    val safeIdx = selectedIdx.coerceIn(0, listeningPapers.lastIndex)
+    val paper = listeningPapers[safeIdx]
+    val context = LocalContext.current
+    val audioPlayer = remember(paper.id) { ExamAudioPlayer(context) }
+    val audioState by audioPlayer.state.collectAsStateWithLifecycle()
+    DisposableEffect(audioPlayer) {
+        onDispose { audioPlayer.release() }
+    }
+    LifecycleStartEffect(audioPlayer) {
+        onStopOrDispose { audioPlayer.pause() }
+    }
+
+    var showPicker by remember { mutableStateOf(false) }
+    var showTranscript by rememberSaveable(paper.id) { mutableStateOf(false) }
+    var answers by remember(paper.id) { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    var submitted by remember(paper.id) { mutableStateOf(false) }
+    var countedAsDone by remember(paper.id) { mutableStateOf(false) }
+    var onlyWrong by remember(paper.id) { mutableStateOf(false) }
+    var showEmptyConfirm by remember(paper.id) { mutableStateOf(false) }
+
+    val allQs = paper.listening.allQuestions
+    val listState = rememberLazyListState()
+    LaunchedEffect(submitted) { if (submitted) listState.animateScrollToItem(0) }
+    val answeredCount = allQs.count { !answers[it.no].isNullOrBlank() }
+    val result = remember(paper.id, answers, submitted) {
+        if (submitted) scoreExam(paper, ExamMode.LISTENING, answers) else null
+    }
+    val paperDone = paper.id in state.completedListeningIds
+    val rates = listOf(0.75f, 1f, 1.25f)
+    val url = paper.listening.audioUrl
+
+    Column(modifier) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            if (state.randomOrderEnabled && state.dailyListeningSummary != null && state.dailyListeningSummary.totalCount > 0) {
+                val ls = state.dailyListeningSummary
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "今日随机听力 · 第${ls.cycle}轮（已完成 ${ls.drawnCount}/${ls.totalCount} 套）",
+                        color = Muted,
+                        fontSize = 11.5.sp
+                    )
+                    TextButton(
+                        onClick = withFeedback { audioPlayer.pause(); onResetRandom() },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 24.dp)
+                    ) { Text("重开一轮", fontSize = 11.5.sp) }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(
+                    enabled = safeIdx > 0,
+                    onClick = withFeedback { audioPlayer.pause(); selectedIdx = safeIdx - 1 },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 34.dp)
+                ) { Text("上一套", fontSize = 12.sp) }
+                Surface(
+                    onClick = withFeedback { showPicker = true },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White,
+                    modifier = Modifier.weight(1f).heightIn(min = 34.dp).testTag("skillListeningPicker")
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            "${paper.shortPeriod} 第${paper.setNo}套 (${safeIdx + 1}/${listeningPapers.size})",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AccentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (paperDone) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "已做",
+                                Modifier.background(skillCorrectBg, CircleShape).padding(horizontal = 6.dp, vertical = 1.dp),
+                                color = skillCorrectInk,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                OutlinedButton(
+                    enabled = safeIdx < listeningPapers.lastIndex,
+                    onClick = withFeedback { audioPlayer.pause(); selectedIdx = safeIdx + 1 },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 34.dp).testTag("skillListeningNext")
+                ) { Text("下一套", fontSize = 12.sp) }
+            }
+        }
+
+        // Sticky Real Audio Player Card with 3-tier Denoise
+        Surface(
+            color = Color.White,
+            shadowElevation = 2.dp,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilledIconButton(
+                        onClick = withFeedback { audioPlayer.playOrToggle(url) },
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        if (audioState.status == AudioStatus.PREPARING) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                        } else {
+                            Icon(
+                                if (audioState.status == AudioStatus.PLAYING) Glyphs.Stop else Glyphs.Play,
+                                if (audioState.status == AudioStatus.PLAYING) "暂停听力" else "播放真题听力",
+                                Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            when (audioState.status) {
+                                AudioStatus.PREPARING -> "缓冲中 · 点击暂停"
+                                AudioStatus.PLAYING -> "真题原声播放中"
+                                AudioStatus.PAUSED -> "已暂停 · 点击继续"
+                                AudioStatus.ERROR -> "音频加载失败"
+                                AudioStatus.IDLE -> "播放${paper.shortPeriod}真题听力"
+                            },
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val posText = formatDuration(audioState.positionMs / 1000)
+                        val durText = if (audioState.durationMs > 0) formatDuration(audioState.durationMs / 1000) else "--:--"
+                        Text("$posText / $durText · 共 ${allQs.size} 题", color = Muted, fontSize = 11.5.sp)
+                    }
+                    Box {
+                        var expanded by remember { mutableStateOf(false) }
+                        TextButton(onClick = withFeedback { expanded = true }) {
+                            Text("${audioState.rate}× ▾", maxLines = 1)
+                        }
+                        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                            rates.forEach { rate ->
+                                DropdownMenuItem(
+                                    text = { Text("$rate×") },
+                                    onClick = withFeedback {
+                                        audioPlayer.setRate(rate)
+                                        expanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                NoiseSelector(audioState.noise, audioPlayer::setNoise)
+                if (audioState.durationMs > 0) {
+                    var dragging by remember { mutableStateOf<Float?>(null) }
+                    Slider(
+                        value = dragging ?: audioState.positionMs.toFloat().coerceIn(0f, audioState.durationMs.toFloat()),
+                        onValueChange = { dragging = it },
+                        onValueChangeFinished = {
+                            dragging?.let { audioPlayer.seekTo(it.toInt()) }
+                            dragging = null
+                        },
+                        valueRange = 0f..audioState.durationMs.toFloat(),
+                        modifier = Modifier.fillMaxWidth().height(26.dp)
+                    )
+                }
+                if (audioState.error != null) {
+                    Text(audioState.error.orEmpty(), color = skillWrongInk, fontSize = 12.sp)
+                }
+            }
+        }
+
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().testTag("skillListeningList"),
+            state = listState,
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (submitted && result != null) {
+                item(key = "lscore-${paper.id}") {
+                    Panel {
+                        Text(
+                            if (countedAsDone) "本套听力核对完成 · 已记入已完成" else "仅预览解析 · 未作答不计入已完成",
+                            color = if (countedAsDone) skillCorrectInk else skillWrongInk,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "答对 ${result.correctCount} / ${result.totalCount} 题 · 估分 ${result.estimatedScore} / ${result.maxScore}",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = AccentColor
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = onlyWrong,
+                                onClick = withFeedback { onlyWrong = !onlyWrong },
+                                label = { Text(if (onlyWrong) "显示全部" else "只看错题", fontSize = 12.sp) }
+                            )
+                            OutlinedButton(
+                                onClick = withFeedback {
+                                    answers = emptyMap()
+                                    submitted = false
+                                    countedAsDone = false
+                                    onlyWrong = false
+                                }
+                            ) { Text("重做本套", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+
+            item(key = "transcript-toggle-${paper.id}") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = withFeedback { showTranscript = !showTranscript },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (showTranscript) "收起双语原文" else "展开原声逐句精听", fontSize = 12.5.sp) }
+                        OutlinedButton(
+                            onClick = withFeedback { audioPlayer.pause(); openExamPaper(paper.id, ExamMode.LISTENING) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("计时模考模式", fontSize = 12.5.sp) }
+                    }
+                    AnimatedVisibility(showTranscript) {
+                        TranscriptPanel(paper, audioState) { sec -> audioPlayer.playFrom(url, sec) }
+                    }
+                }
+            }
+
+            paper.listening.groups.forEach { grp ->
+                val visibleQs = if (submitted && onlyWrong) {
+                    grp.questions.filter { answers[it.no] != it.answer }
+                } else grp.questions
+                if (visibleQs.isNotEmpty()) {
+                    item(key = "slgrp-${paper.id}-${grp.title}-${grp.startSec}") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(grp.title, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            TextButton(onClick = withFeedback { audioPlayer.playFrom(url, grp.startSec) }) {
+                                Text("▶ ${formatDuration(grp.startSec.toInt())}", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    items(visibleQs, key = { "slq-${paper.id}-${it.no}" }) { q ->
+                        SkillChoiceCard(
+                            question = q,
+                            selected = answers[q.no],
+                            submitted = submitted,
+                            tagPrefix = "skill_l",
+                            onChoose = { opt -> answers = answers + (q.no to opt) }
+                        )
+                    }
+                }
+            }
+
+            item(key = "lsubmit-${paper.id}") {
+                if (!submitted) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "本套已作答 $answeredCount / ${allQs.size} 题 · 点题组旁的 ▶ 可直接跳听原声",
+                            color = Muted,
+                            fontSize = 12.sp
+                        )
+                        Button(
+                            onClick = withFeedback {
+                                if (answeredCount == 0) {
+                                    showEmptyConfirm = true
+                                } else {
+                                    submitted = true
+                                    countedAsDone = true
+                                    onMarkListeningDone(paper.id)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("skillListeningSubmit"),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Text(
+                                if (answeredCount > 0) "提交核对答案（$answeredCount/${allQs.size}）" else "提交核对答案",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEmptyConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEmptyConfirm = false },
+            title = { Text("尚未作答任何题目") },
+            text = { Text("这套听力还没有选择任何答案。直接看答案与解析不会计入「已完成」记录。") },
+            confirmButton = {
+                TextButton(onClick = withFeedback {
+                    showEmptyConfirm = false
+                    submitted = true
+                    countedAsDone = false
+                }) { Text("仅看解析") }
+            },
+            dismissButton = {
+                TextButton(onClick = withFeedback { showEmptyConfirm = false }) { Text("继续作答") }
+            }
+        )
+    }
+
+    if (showPicker) {
+        AlertDialog(
+            onDismissRequest = { showPicker = false },
+            title = { Text("选择${state.level.title}真题听力（${listeningPapers.size} 套）") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    itemsIndexed(listeningPapers) { idx, item ->
+                        val isToday = item.id == state.dailyListeningPaper?.id
+                        val done = item.id in state.completedListeningIds
+                        val current = idx == safeIdx
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (current) SoftAccent else Color(0xFFFAF8FA))
+                                .clickable(onClick = withFeedback {
+                                    audioPlayer.pause()
+                                    selectedIdx = idx
+                                    showPicker = false
+                                })
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${idx + 1}. ${item.title}",
+                                Modifier.weight(1f),
+                                fontSize = 13.sp,
+                                fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                                color = if (current) AccentColor else MaterialTheme.colorScheme.onSurface
+                            )
+                            if (isToday) {
+                                Text(
+                                    "今日",
+                                    Modifier.background(SoftAccent, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
+                                    color = AccentColor,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            if (done) {
+                                Text(
+                                    "已做",
+                                    Modifier.background(skillCorrectBg, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
+                                    color = skillCorrectInk,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = withFeedback { showPicker = false }) { Text("关闭") } }
+        )
+    }
+}
+
+@Composable
+private fun SkillChoiceCard(
+    question: ChoiceQuestion,
+    selected: String?,
+    submitted: Boolean,
+    tagPrefix: String,
+    onChoose: (String) -> Unit
+) {
+    Panel {
+        Text(
+            if (question.stem.isBlank()) "第 ${question.no} 题 · 请听录音选择答案" else "${question.no}. ${question.stem}",
+            fontSize = 15.5.sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = 23.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            question.options.forEach { opt ->
+                val isSelected = selected == opt.key
+                val isAnswer = opt.key.equals(question.answer, ignoreCase = true)
+                val bg = when {
+                    submitted && isAnswer -> skillCorrectBg
+                    submitted && isSelected && !isAnswer -> skillWrongBg
+                    isSelected -> SoftAccent
+                    else -> Color(0xFFFAF8FA)
+                }
+                val ink = when {
+                    submitted && isAnswer -> skillCorrectInk
+                    submitted && isSelected && !isAnswer -> skillWrongInk
+                    isSelected -> AccentColor
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                val borderColor = when {
+                    submitted && isAnswer -> skillCorrectInk.copy(alpha = .4f)
+                    submitted && isSelected && !isAnswer -> skillWrongInk.copy(alpha = .4f)
+                    isSelected -> AccentColor
+                    else -> Line
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(bg)
+                        .border(1.dp, borderColor, RoundedCornerShape(13.dp))
+                        .clickable(enabled = !submitted, onClick = withFeedback { onChoose(opt.key) })
+                        .padding(horizontal = 11.dp, vertical = 10.dp)
+                        .testTag("${tagPrefix}_${question.no}_${opt.key}"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.size(26.dp).background(
+                            if (isSelected || (submitted && isAnswer)) Color.White else SoftAccent,
+                            CircleShape
+                        ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(opt.key, color = ink, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(opt.text, Modifier.weight(1f), fontSize = 14.5.sp, lineHeight = 21.sp, color = ink)
+                    if (submitted && isAnswer) Icon(Glyphs.Check, "正确答案", tint = skillCorrectInk, modifier = Modifier.size(17.dp))
+                    if (submitted && isSelected && !isAnswer) Icon(Glyphs.Close, "误选", tint = skillWrongInk, modifier = Modifier.size(17.dp))
+                }
+            }
+        }
+        if (submitted) {
+            Spacer(Modifier.height(8.dp))
+            val right = selected?.equals(question.answer, ignoreCase = true) == true
+            Text(
+                if (right) "答对了 · 正确答案 ${question.answer}"
+                else "你的选择：${selected ?: "未作答"} · 正确答案：${question.answer}",
+                color = if (right) skillCorrectInk else skillWrongInk,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (question.explanation.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    question.explanation,
+                    Modifier.fillMaxWidth()
+                        .background(SoftAccent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    fontSize = 13.5.sp,
+                    lineHeight = 21.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StarterLessonsTab(
+    modifier: Modifier,
+    state: StudyState,
+    accent: Accent,
+    busy: Boolean,
+    bookmark: (String, LessonLine) -> Unit,
+    bookmarkWord: (Long) -> Unit,
+    speak: (String) -> Unit,
+    player: SentencePlayer,
+    onResetLessonRandom: () -> Unit,
+    onMarkLessonDone: (Int) -> Unit
+) {
+    var subMode by rememberSaveable { mutableIntStateOf(0) } // 0: 示例精读, 1: 示例精听
+    var article by rememberSaveable(state.today.toEpochDay(), state.dailyLessonIndex) {
+        mutableIntStateOf(state.dailyLessonIndex.coerceIn(0, lessons.lastIndex))
+    }
+    val lesson = lessons[article.coerceIn(0, lessons.lastIndex)]
+    val reading = rememberLazyListState()
+    var sentence by rememberSaveable { mutableIntStateOf(0) }
+    var subtitles by rememberSaveable { mutableIntStateOf(0) }
+    var speed by rememberSaveable { mutableIntStateOf(1) }
+
+    Column(modifier) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = subMode == 0,
+                    onClick = withFeedback { if (subMode != 0) { player.stop(); subMode = 0 } },
+                    label = { Text("示例双语精读", fontSize = 12.sp) }
+                )
+                FilterChip(
+                    selected = subMode == 1,
+                    onClick = withFeedback { if (subMode != 1) { player.stop(); subMode = 1 } },
+                    label = { Text("离线逐句精听", fontSize = 12.sp) }
+                )
+                Spacer(Modifier.weight(1f))
+                if (state.randomOrderEnabled && state.dailyLessonSummary != null && state.dailyLessonSummary.totalCount > 0) {
+                    TextButton(
+                        onClick = withFeedback { player.stop(); onResetLessonRandom() },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 24.dp)
+                    ) { Text("重开", fontSize = 11.5.sp) }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 lessons.forEachIndexed { i, item ->
                     FilterChip(
-                        selected = i == article, onClick = withFeedback {
+                        selected = i == article,
+                        onClick = withFeedback {
                             if (i != article) {
                                 player.stop()
                                 sentence = 0
@@ -129,9 +1169,11 @@ fun SkillsScreen(
                                 article = i
                             }
                         },
-                        modifier = Modifier.weight(1f), border = null,
+                        modifier = Modifier.weight(1f),
+                        border = null,
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color.White, selectedLabelColor = AccentColor,
+                            selectedContainerColor = Color.White,
+                            selectedLabelColor = AccentColor,
                             labelColor = Muted
                         ),
                         label = { Text("0${i + 1}   ${item.name}", fontWeight = FontWeight.SemiBold) }
@@ -139,18 +1181,29 @@ fun SkillsScreen(
                 }
             }
         }
-        val body = Modifier.widthIn(max = 640.dp).fillMaxWidth().weight(1f)
+        val body = Modifier.fillMaxWidth().weight(1f)
         key(article) {
-            if (mode == 0) {
-                var lookup by remember { mutableStateOf<Pair<String, LessonLine>?>(null) }
-                val open = remember { { word: String, line: LessonLine -> lookup = word to line } }
-                val title = remember { LessonLine(lesson.title, lesson.translatedTitle) }
-                LazyColumn(body.testTag("passage"), state = reading,
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
+            if (subMode == 0) {
+                var lookup by remember { mutableStateOf<LookupResult?>(null) }
+                val open = remember(state.words, accent, article) {
+                    { word: String, line: LessonLine ->
+                        onMarkLessonDone(article)
+                        lookup = lookupWordInStudyPool(word, line, state.words, accent, preferGlossary = true)
+                    }
+                }
+                val title = remember(lesson) { LessonLine(lesson.title, lesson.translatedTitle) }
+                LazyColumn(
+                    body.testTag("passage"),
+                    state = reading,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)
+                ) {
                     item {
-                        Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                            .padding(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 10.dp)) {
-                            Text("四级精读   ·   点词查义", fontSize = 13.sp, color = AccentColor, fontWeight = FontWeight.Bold)
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .background(Color.White, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                                .padding(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 10.dp)
+                        ) {
+                            Text("入门示例精读   ·   点词查义 & 长难句拆解", fontSize = 13.sp, color = AccentColor, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(6.dp))
                             LinkedSentence(title, true, open)
                         }
@@ -158,21 +1211,47 @@ fun SkillsScreen(
                     itemsIndexed(lesson.sentences, key = { i, _ -> i }) { i, line ->
                         val last = i == lesson.sentences.lastIndex
                         val radius = if (last) 22.dp else 0.dp
-                        Box(Modifier.fillMaxWidth().background(Color.White,
-                            RoundedCornerShape(bottomStart = radius, bottomEnd = radius))
-                            .padding(horizontal = 6.dp).padding(bottom = if (last) 16.dp else 0.dp)) {
-                            ReadingLine(line, open)
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .background(Color.White, RoundedCornerShape(bottomStart = radius, bottomEnd = radius))
+                                .padding(horizontal = 6.dp)
+                                .padding(bottom = if (last) 16.dp else 0.dp)
+                        ) {
+                            ReadingLine(line, open, onExpandAnalysis = { onMarkLessonDone(article) })
                         }
                     }
                 }
-                lookup?.let { (word, line) ->
-                    val saved = state.mistakes.any { it.word.english.equals(word, true) }
-                    WordSheet(word, line, saved, busy, state.level.title,
-                        { speak(word) }, { bookmark(word, line) }, { lookup = null; player.stop() })
+                lookup?.let { info ->
+                    val saved = state.mistakes.any { it.word.english.equals(info.word, true) }
+                    SkillWordSheet(
+                        info = info,
+                        saved = saved,
+                        busy = busy,
+                        level = state.level.title,
+                        speak = { speak(info.word) },
+                        add = {
+                            if (info.matchedWordId != null && info.word.equals(
+                                    state.words.firstOrNull { it.word.id == info.matchedWordId }?.word?.english,
+                                    ignoreCase = true
+                                )
+                            ) bookmarkWord(info.matchedWordId)
+                            else bookmark(info.word, info.line)
+                        },
+                        close = { lookup = null; player.stop() }
+                    )
                 }
             } else {
-                Listening(body, lesson, player, sentence, { sentence = it }, speed, { speed = it },
-                    subtitles, { subtitles = it })
+                Listening(
+                    body,
+                    lesson,
+                    player,
+                    sentence,
+                    { sentence = it; onMarkLessonDone(article) },
+                    speed,
+                    { speed = it },
+                    subtitles,
+                    { subtitles = it }
+                )
             }
         }
     }
@@ -186,30 +1265,43 @@ private fun LinkedSentence(line: LessonLine, heading: Boolean, open: (String, Le
             var offset = 0
             englishWord.findAll(line.en).forEach { match ->
                 append(line.en.substring(offset, match.range.first))
-                withLink(LinkAnnotation.Clickable(match.value,
-                    styles = TextLinkStyles(pressedStyle = SpanStyle(background = color)),
-                    linkInteractionListener = { open(match.value, line) })) { append(match.value) }
+                withLink(
+                    LinkAnnotation.Clickable(
+                        match.value,
+                        styles = TextLinkStyles(pressedStyle = SpanStyle(background = color)),
+                        linkInteractionListener = { open(match.value, line) }
+                    )
+                ) { append(match.value) }
                 offset = match.range.last + 1
             }
             append(line.en.substring(offset))
         }
     }
-    Text(links, fontSize = if (heading) 24.sp else 18.sp, lineHeight = 29.sp,
-        fontWeight = if (heading) FontWeight.Bold else FontWeight.Normal)
+    Text(
+        links,
+        fontSize = if (heading) 24.sp else 17.sp,
+        lineHeight = if (heading) 31.sp else 27.sp,
+        fontWeight = if (heading) FontWeight.Bold else FontWeight.Normal
+    )
 }
 
 @Composable
-private fun ReadingLine(line: LessonLine, open: (String, LessonLine) -> Unit) {
+private fun ReadingLine(line: LessonLine, open: (String, LessonLine) -> Unit, onExpandAnalysis: () -> Unit = {}) {
     val parts = line.analysis
     var expanded by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)
-        .background(if (parts == null) Color.Transparent else SoftAccent.copy(alpha = .58f), RoundedCornerShape(16.dp))
-        .padding(horizontal = 12.dp).padding(top = if (parts == null) 0.dp else 10.dp)) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp)
+            .background(if (parts == null) Color.Transparent else SoftAccent.copy(alpha = .58f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp).padding(top = if (parts == null) 0.dp else 10.dp)
+    ) {
         LinkedSentence(line, false, open)
         if (parts != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("长难句", Modifier.weight(1f), fontSize = 13.sp, color = Muted)
-                TextButton(onClick = withFeedback { expanded = !expanded }) {
+                TextButton(onClick = withFeedback {
+                    expanded = !expanded
+                    if (expanded) onExpandAnalysis()
+                }) {
                     Text(if (expanded) "收起" else "拆解", fontWeight = FontWeight.Bold)
                 }
             }
@@ -223,7 +1315,7 @@ private fun ReadingLine(line: LessonLine, open: (String, LessonLine) -> Unit) {
                             Text(value)
                         }
                     }
-                    Coach(com.anonenglish.app.model.CoachFeature.READING,line.en)
+                    Coach(CoachFeature.READING, line.en)
                     Text(parts.detail, fontSize = 15.sp, lineHeight = 23.sp, color = Muted)
                     Text(line.zh, lineHeight = 25.sp, fontWeight = FontWeight.Medium)
                 }
@@ -234,23 +1326,44 @@ private fun ReadingLine(line: LessonLine, open: (String, LessonLine) -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WordSheet(word: String, sentence: LessonLine, saved: Boolean, busy: Boolean, level: String,
-                      speak: () -> Unit, add: () -> Unit, close: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color.White) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)
-            .padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+private fun SkillWordSheet(
+    info: LookupResult,
+    saved: Boolean,
+    busy: Boolean,
+    level: String,
+    speak: () -> Unit,
+    add: () -> Unit,
+    close: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color.White
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(word, Modifier.weight(1f), fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp)
-                SpeakButton("朗读 $word", speak)
+                Column(Modifier.weight(1f)) {
+                    Text(info.word, fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp)
+                    if (info.phonetic.isNotBlank()) {
+                        Text(info.phonetic, color = Muted, fontSize = 14.sp)
+                    }
+                }
+                SpeakButton("朗读 ${info.word}", speak)
                 IconButton(onClick = withFeedback(close)) { Icon(Glyphs.Close, "关闭释义", tint = Muted) }
             }
-            Text(glossary.getValue(word.lowercase()), fontSize = 19.sp, color = AccentColor)
-            Text(sentence.en, color = Muted, lineHeight = 24.sp)
-            Text(sentence.zh, lineHeight = 24.sp)
-            Coach(com.anonenglish.app.model.CoachFeature.READING,"$word · ${sentence.en}")
-            Button(onClick = withFeedback(add), enabled = !saved && !busy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+            Text(info.definition, fontSize = 18.sp, color = AccentColor, lineHeight = 25.sp)
+            if (info.exampleEn.isNotBlank()) Text(info.exampleEn, color = Muted, lineHeight = 24.sp)
+            if (info.exampleZh.isNotBlank()) Text(info.exampleZh, lineHeight = 24.sp)
+            Coach(CoachFeature.READING, "${info.word} · ${info.line.en}")
+            Button(
+                onClick = withFeedback(add),
+                enabled = !saved && !busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            ) {
                 Text(if (saved) "已加入${level}生词本" else "加入生词本")
             }
         }

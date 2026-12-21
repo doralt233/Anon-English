@@ -42,6 +42,10 @@ data class StudyState(
     val dailyLessonSummary: DailyRandomSummary? = null,
     val dailyReadingPaper: ExamPaper? = null,
     val dailyReadingSummary: DailyRandomSummary? = null,
+    val dailyListeningPaper: ExamPaper? = null,
+    val dailyListeningSummary: DailyRandomSummary? = null,
+    val completedReadingIds: Set<String> = emptySet(),
+    val completedListeningIds: Set<String> = emptySet(),
     val dailyWordsSummary: DailyRandomSummary? = null
 ) {
     private val day = today.toEpochDay()
@@ -102,6 +106,9 @@ class StudyViewModel(private val repository: StudyRepository) : ViewModel() {
                 val (sentence, sentenceSummary) = repository.dailySentence(today)
                 val (lessonIdx, lessonSummary) = repository.dailyLessonIndex(today)
                 val (readingPaper, readingSummary) = repository.dailyReadingPaper(level, today)
+                val (listeningPaper, listeningSummary) = repository.dailyListeningPaper(level, today)
+                val doneReading = repository.completedPoolIds(RandomPoolKind.readingFor(level))
+                val doneListening = repository.completedPoolIds(RandomPoolKind.listeningFor(level))
                 StudyState(
                     level = level,
                     today = today,
@@ -118,6 +125,10 @@ class StudyViewModel(private val repository: StudyRepository) : ViewModel() {
                     dailyLessonSummary = lessonSummary,
                     dailyReadingPaper = readingPaper,
                     dailyReadingSummary = readingSummary,
+                    dailyListeningPaper = listeningPaper,
+                    dailyListeningSummary = listeningSummary,
+                    completedReadingIds = doneReading,
+                    completedListeningIds = doneListening,
                     dailyWordsSummary = wordSummary
                 )
             }
@@ -176,6 +187,30 @@ class StudyViewModel(private val repository: StudyRepository) : ViewModel() {
     fun setRandomOrderEnabled(enabled: Boolean) {
         repository.setRandomOrderEnabled(enabled)
         plan.value = plan.value.copy(revision = plan.value.revision + 1)
+    }
+
+    fun markRandomCompleted(kind: RandomPoolKind, id: String) {
+        if (id.isBlank()) return
+        repository.markRandomCompleted(kind, id)
+        plan.value = plan.value.copy(revision = plan.value.revision + 1)
+    }
+
+    fun markSentenceStudied(sentence: Sentence) {
+        val id = dailySentences.firstOrNull { it.second.english == sentence.english }?.first ?: return
+        markRandomCompleted(RandomPoolKind.SENTENCES, id)
+    }
+
+    fun markLessonStudied(index: Int) {
+        if (index < 0) return
+        markRandomCompleted(RandomPoolKind.LESSONS, "lesson_$index")
+    }
+
+    fun markSkillReadingCompleted(paperId: String) {
+        markRandomCompleted(RandomPoolKind.readingFor(plan.value.level), paperId)
+    }
+
+    fun markSkillListeningCompleted(paperId: String) {
+        markRandomCompleted(RandomPoolKind.listeningFor(plan.value.level), paperId)
     }
 
     fun resetRandomPool(kind: RandomPoolKind) {
@@ -254,7 +289,10 @@ class StudyViewModel(private val repository: StudyRepository) : ViewModel() {
         // Saving a phrase at the same time must not discard a submitted exam.
         viewModelScope.launch {
             try {
-                repository.saveExamAttempt(attempt)
+                val id = repository.saveExamAttempt(attempt)
+                if (id > 0L) {
+                    plan.value = plan.value.copy(revision = plan.value.revision + 1)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

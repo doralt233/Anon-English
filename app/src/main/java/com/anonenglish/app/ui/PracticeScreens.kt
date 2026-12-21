@@ -49,7 +49,10 @@ fun ProfileScreen(
     speech: EnglishSpeech? = null,
     setRandomOrderEnabled: (Boolean) -> Unit = {},
     resetRandomPool: (RandomPoolKind) -> Unit = {},
-    resetAllRandomPools: () -> Unit = {}
+    resetAllRandomPools: () -> Unit = {},
+    updateState: com.anonenglish.app.updater.UpdateUiState? = null,
+    onCheckUpdate: () -> Unit = {},
+    onToggleAutoCheckUpdate: (Boolean) -> Unit = {}
 ) {
     val lib = LocalLibrary.current
     val groupTags by remember(state.level) { lib.wordGroupTags(state.level) }.collectAsStateWithLifecycle(emptyList())
@@ -90,7 +93,10 @@ fun ProfileScreen(
             state = state,
             setRandomOrderEnabled = setRandomOrderEnabled,
             resetRandomPool = resetRandomPool,
-            resetAllRandomPools = resetAllRandomPools
+            resetAllRandomPools = resetAllRandomPools,
+            updateState = updateState,
+            onCheckUpdate = onCheckUpdate,
+            onToggleAutoCheckUpdate = onToggleAutoCheckUpdate
         ) { settings = false }
     }
 

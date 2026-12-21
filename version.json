@@ -1,0 +1,17 @@
+{
+  "version": "v1.1.0",
+  "name": "Anon English v1.1.0",
+  "publishedAt": "2026-12-21T15:15:00Z",
+  "htmlUrl": "https://github.com/doralt233/Anon-English/releases/tag/v1.1.0",
+  "apkUrl": "https://github.com/doralt233/Anon-English/releases/download/v1.1.0/Anon-English-1.1.0.apk",
+  "apkMirrors": [
+    "https://gh-proxy.org/",
+    "https://edgeone.gh-proxy.org/",
+    "https://ghproxy.vip/",
+    "https://wget.la/"
+  ],
+  "apkSha256": "1287a07a67c8527bdb1b36ae23e8abb78adb676d29275efb652d25b53cfafee7",
+  "apkName": "Anon-English-1.1.0.apk",
+  "apkSizeBytes": 79399095,
+  "body": "1. 新增应用内 GitHub 检查更新：支持启动静默检测与手动检查、多镜像加速并发测速、流式 SHA-256 校验与断点失败自动切源。\n2. 升级「听说读写」页：默认接入当前级别四六级真题精读（20 篇，支持点词查义、真人发音、5 题作答与离线解析）与真题听力（7 套独立原声 25 题，支持三档降噪与双语原文精听），原入门课文收纳至「入门示例」页签。\n3. 修复英音/美音发音区分并新增联网真人发音（单词/短词组按英美音分别拉取并缓存到本机，系统 TTS 精确匹配 en-GB / en-US 音色，离线自动兜底）。\n4. 新增「实际学习完成检测」：未背过的单词、未作答的题目及交白卷预览解析不会收入已完成记录或随机池已完成进度，并同步校准旧版统计。"
+}

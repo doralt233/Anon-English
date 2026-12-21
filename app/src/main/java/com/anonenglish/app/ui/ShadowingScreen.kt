@@ -173,7 +173,7 @@ fun ShadowingScreen(
                     Subheading("第 ${index + 1} / ${lines.size} 句")
                     if (shadowSummary != null && shadowSummary.totalCount > 0) {
                         Text(
-                            "今日随机 · 第${shadowSummary.cycle}轮（已抽 ${shadowSummary.drawnCount}/${shadowSummary.totalCount} 句）",
+                            "今日随机 · 第${shadowSummary.cycle}轮（已完成 ${shadowSummary.drawnCount}/${shadowSummary.totalCount} 句）",
                             color = Muted,
                             fontSize = 11.sp
                         )
@@ -295,7 +295,11 @@ fun ShadowingScreen(
                     val selected = chosen == tag
                     FilterChip(
                         selected = selected,
-                        onClick = withFeedback { selfRatings = selfRatings + (current.id to tag) },
+                        onClick = withFeedback {
+                            selfRatings = selfRatings + (current.id to tag)
+                            randomStore.markCompleted(com.anonenglish.app.model.RandomPoolKind.SHADOWING, listOf(current.id))
+                            randomRevision++
+                        },
                         border = null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AccentColor,

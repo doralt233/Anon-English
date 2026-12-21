@@ -52,7 +52,8 @@ data class ExamSessionState(
     val explainErrors: Map<Int, String> = emptyMap(),
     val writingOverride: GradePayloadOverride? = null,
     val translationOverride: GradePayloadOverride? = null,
-    val fromHistory: Boolean = false
+    val fromHistory: Boolean = false,
+    val savedAsCompleted: Boolean = true
 ) {
     val objectiveQuestionNos: List<Int> = tabs.flatMap { tab ->
         when (tab) {
@@ -393,6 +394,7 @@ class ExamViewModel(
             writingScore15 = wReport?.score,
             translationScore15 = tReport?.score
         )
+        val hasActualWork = base.hasAnyInput
         _state.value = base.copy(
             submitted = true,
             timerPaused = true,
@@ -402,9 +404,10 @@ class ExamViewModel(
             writingReport = wReport,
             translationReport = tReport,
             usedOnlineAi = usedOnline,
-            usedModel = usedModel
+            usedModel = usedModel,
+            savedAsCompleted = hasActualWork || base.fromHistory
         )
-        if (!persistedAttempt) {
+        if (!persistedAttempt && hasActualWork) {
             persistedAttempt = true
             val snapshot = ExamAnswersSnapshot(
                 objective = base.answers,
