@@ -1,0 +1,201 @@
+package com.anonenglish.app
+
+import com.anonenglish.app.ui.*
+import com.anonenglish.app.data.local.starterWords
+import com.anonenglish.app.data.ExamCatalog
+import com.anonenglish.app.model.*
+import java.time.ZonedDateTime
+import java.io.File
+import java.util.Locale
+import org.junit.Assert.*
+import org.junit.Test
+
+class PracticeToolsTest {
+    @Test fun helpersAreOptInAndLanguageFallbackStaysInLanguage() {
+        assertTrue(AiConfig().coaches.isEmpty())
+        assertEquals(Locale.UK,voiceChoices(Locale.UK).first())
+        assertTrue(Locale.US in voiceChoices(Locale.UK))
+        assertTrue(voiceChoices(Locale.CHINA).all { it.language=="zh" })
+        assertTrue(CoachFeature.WORD.prompt("简单").endsWith("简单"))
+        for(q in pairs+phrases) {
+            assertNotEquals(q.answer,q.other)
+            assertTrue(q.sentence.contains("___"))
+        }
+    }
+
+
+    @Test fun reminderTargetsNextLocalTime() {
+        val now=ZonedDateTime.parse("2026-01-01T20:00:00+08:00[Asia/Shanghai]")
+        assertEquals(now.plusDays(1), nextStudy(now,1200))
+        assertEquals(now, nextStudy(now.minusSeconds(1),1200))
+        val before=ZonedDateTime.parse("2026-03-07T20:00:00-05:00[America/New_York]")
+        assertEquals(before.plusDays(1), nextStudy(before,1200))
+    }
+    @Test fun practiceContent() {
+        for(deck in listOf(senses,pictures)) {
+            assertEquals(24,deck.map { it.word }.distinct().size)
+            assertEquals(deck.size,deck.map { it.meaning }.distinct().size)
+        }
+        assertTrue(senses.all { it.sentence.contains(it.word,true) && it.clue!=it.meaning })
+        assertTrue(pictures.all { it.sentence.contains("___") })
+        assertEquals(8,adjust(8,true))
+        assertEquals(0,adjust(0,false))
+        assertEquals(3,adjust(4,false))
+    }
+    @Test fun duplicatePassagesAndWordBoundaries() {
+        val p=File("src/main/assets/exams_cet6.json").inputStream().use { ExamCatalog(null).parseStream(it) }.first()
+        val paper=p.copy(careful=emptyList(),matching=ExamMatching(emptyList(),emptyList()),
+            banked=p.banked.copy(passage="Test test testing. A test?"))
+        val hits=frequency(listOf(paper,paper.copy(id="another")),"TEST")
+        assertEquals(3,hits.sumOf { it.count })
+        assertEquals(2,hits.size)
+        assertTrue(frequency(listOf(paper)," ").isEmpty())
+    }
+    @Test fun radioLanguages() {
+        val q=Playlist(starterWords.take(1),Accent.UK,0,1,false,5)
+        assertEquals(listOf(Locale.UK,Locale.CHINA,Locale.UK),q.lines(0).map { it.second })
+        assertEquals(q.words.first().translation,q.copy(mode=1).lines(0).last().first)
+        assertEquals(1,q.copy(mode=2).lines(0).size)
+    }
+
+    @Test fun voiceKeyNormalizationAndStableExtraExerciseIds() {
+        assertEquals("don't give up", normalizeVoiceKey("  Don’t   give up  "))
+        assertEquals("in \"real\" life", normalizeVoiceKey("In “real” life"))
+        assertEquals(pairs.size, pairs.map { it.id }.distinct().size)
+        assertEquals(phrases.size, phrases.map { it.id }.distinct().size)
+        assertTrue(pairs.all { it.id.startsWith("pair_") })
+        assertTrue(phrases.all { it.id.startsWith("phrase_") })
+        // Legacy index-based preference migrates cleanly to stable IDs.
+        assertEquals(listOf(pairs[0].id, pairs[2].id), parseExerciseIds("0,2,999,bad", pairs))
+        // New stable IDs are preserved and deduplicated.
+        assertEquals(listOf(phrases[1].id, phrases[0].id), parseExerciseIds("${phrases[1].id},${phrases[0].id},${phrases[1].id}", phrases))
+    }
+
+    @Test fun aiFormattedMarkdownParserRemovesRawSymbolsAndBuildsSections() {
+        CoachFeature.entries.forEach { feature ->
+            val p = feature.prompt("简洁一点")
+            assertTrue("${feature.name} prompt should guide structured sections", p.contains("【"))
+            assertTrue("${feature.name} prompt should end with note", p.endsWith("简洁一点"))
+        }
+
+        val noisyMarkdown = """
+            <think>先分析句子主干</think>
+            ### 1. **意群切分**
+            > `Although the plan sounded risky` / **we agreed** to try it.
+
+            【主干与修饰】
+            - **主干**：we agreed to try it
+            * 修饰：Although 引导让步状语从句
+            ---
+            **自然译文**：尽管计划听起来有风险，我们还是同意试一试。
+        """.trimIndent()
+
+        val blocks = com.anonenglish.app.ui.components.parseAiBlocks(noisyMarkdown)
+        val sections = com.anonenglish.app.ui.components.groupAiSections(blocks)
+        assertEquals(listOf("1. 意群切分", "主干与修饰", "自然译文"), sections.map { it.title })
+        assertTrue(sections[0].blocks.single() is com.anonenglish.app.ui.components.AiBlock.Quote)
+        val bullets = sections[1].blocks.filterIsInstance<com.anonenglish.app.ui.components.AiBlock.Bullet>()
+        assertEquals(2, bullets.size)
+        assertEquals("•", bullets[0].marker)
+        assertEquals("•", bullets[1].marker)
+
+        val rich = com.anonenglish.app.ui.components.parseInlineRichText(
+            "**主干**：`we agreed` *quickly*",
+            androidx.compose.ui.graphics.Color.Black,
+            androidx.compose.ui.graphics.Color.LightGray
+        )
+        assertFalse(rich.text.contains("**"))
+        assertFalse(rich.text.contains("`"))
+        assertTrue(rich.text.contains("主干： we agreed  quickly"))
+        assertTrue(rich.spanStyles.size >= 3)
+    }
+
+    @Test fun rootsCatalogPlacementAdaptivePlanAndBulkImportLogic() {
+        // 1. 30 verifiable root families with distinct IDs, etymology source, derivatives, collocations, and mnemonic note.
+        val roots = com.anonenglish.app.data.wordRootFamilies
+        assertEquals(30, roots.size)
+        assertEquals(30, roots.map { it.id }.distinct().size)
+        assertTrue(roots.all { it.source.isNotBlank() && it.etymology.isNotBlank() && it.derivatives.size >= 3 && it.collocations.size >= 2 && it.mnemonicNote.contains("非词源") })
+
+        // 2. Separate reading & listening placement with unsure option and silent skip.
+        assertEquals(8, readingPlacementQuestions.size)
+        assertEquals(8, listeningPlacementQuestions.size)
+        assertTrue(readingPlacementQuestions.map { it.id }.intersect(listeningPlacementQuestions.map { it.id }.toSet()).isEmpty())
+        val silentResult = evaluatePlacement(
+            readingAnswers = readingPlacementQuestions.associate { it.id to if (it.id == "pr_8") PLACEMENT_UNSURE else it.answerIndex },
+            listeningAnswers = emptyMap(),
+            listeningSkipped = true
+        )
+        assertTrue(silentResult.listeningSkipped)
+        assertNull(silentResult.listeningAccuracy)
+        assertEquals(7, silentResult.readingCorrect)
+        assertEquals(1, silentResult.readingUnsure)
+
+        // 3. Adaptive plan handles normal, targetPassed, deckCompleted, and low mastery.
+        val today = java.time.LocalDate.of(2026, 12, 21)
+        val normal = computeAdaptivePlan(AdaptivePlanInput(today, today.plusDays(120), 30, 4000, 200, 0, 10, 10, 0.85f, 2))
+        assertFalse(normal.targetPassed)
+        assertFalse(normal.deckCompleted)
+        assertTrue(normal.recommendedGoal in MIN_DAILY_GOAL..MAX_DAILY_GOAL)
+
+        val passed = computeAdaptivePlan(AdaptivePlanInput(today, today.minusDays(5), 20, 4000, 200, 0, 5, 15, null, 0))
+        assertTrue(passed.targetPassed)
+        assertTrue(passed.recommendedGoal <= 20)
+
+        val done = computeAdaptivePlan(AdaptivePlanInput(today, today.plusDays(60), 30, 100, 80, 20, 4, 20, 0.92f, 0))
+        assertTrue(done.deckCompleted)
+        assertTrue(done.recommendedGoal <= 20)
+
+        // 4. Bulk import parser normalizes case, deduplicates, and classifies catalog/notebook/unlisted.
+        val catalog = starterWords.take(5).mapIndexed { i, w ->
+            com.anonenglish.app.data.local.WordStatus(w, null, if (i == 0) 1 else null, null)
+        }
+        val preview = parseVocabImport("IMPROVE\nimprove\nChoice\nSerendipity - 意外惊喜\nserendipity", catalog)
+        assertEquals(2, preview.duplicateCount)
+        assertEquals(3, preview.candidates.size)
+        assertEquals(ImportMatchStatus.ALREADY_IN_NOTEBOOK, preview.candidates[0].status)
+        assertEquals(ImportMatchStatus.IN_CATALOG, preview.candidates[1].status)
+        assertEquals(ImportMatchStatus.UNLISTED, preview.candidates[2].status)
+        assertEquals("意外惊喜", preview.candidates[2].meaning)
+    }
+
+    @Test fun dailyRandomPoolLocksWithinDayDoesNotRepeatAndResetsCleanly() {
+        val pool = (1..6).map { "item_$it" }
+        val rng = kotlin.random.Random(20261221)
+        val day1 = drawDailyItems(pool, count = 2, today = 100L, state = DailyDrawState(), rng = rng)
+        assertEquals(2, day1.lockedIds.size)
+        assertEquals(1, day1.cycle)
+
+        // Same day repeated draw stays locked in exact order.
+        val day1Again = drawDailyItems(pool, count = 2, today = 100L, state = day1, rng = kotlin.random.Random(999))
+        assertEquals(day1.lockedIds, day1Again.lockedIds)
+
+        // Raising daily count on same day keeps existing prefix and appends non-repeating extras.
+        val day1Expanded = drawDailyItems(pool, count = 3, today = 100L, state = day1Again, rng = rng)
+        assertEquals(day1.lockedIds, day1Expanded.lockedIds.take(2))
+        assertEquals(3, day1Expanded.lockedIds.distinct().size)
+
+        // Day 2 draws remaining unseen 3 items with zero overlap.
+        val day2 = drawDailyItems(pool, count = 3, today = 101L, state = day1Expanded, rng = rng)
+        assertEquals(3, day2.lockedIds.size)
+        assertTrue(day2.lockedIds.intersect(day1Expanded.lockedIds.toSet()).isEmpty())
+        assertEquals(6, day2.drawnIds.size)
+        assertEquals(1, day2.cycle)
+
+        // Day 3 pool exhausted -> automatically starts cycle 2.
+        val day3 = drawDailyItems(pool, count = 2, today = 102L, state = day2, rng = rng)
+        assertEquals(2, day3.cycle)
+        assertEquals(2, day3.lockedIds.size)
+        assertEquals(day3.lockedIds, day3.drawnIds)
+
+        // Manual reset immediately clears drawn history and increments cycle.
+        val cleared = resetDailyDraw(day3)
+        assertEquals(3, cleared.cycle)
+        assertTrue(cleared.drawnIds.isEmpty())
+        assertTrue(cleared.lockedIds.isEmpty())
+
+        // Expanded daily sentences pool has 30 distinct IDs.
+        assertEquals(30, dailySentences.size)
+        assertEquals(30, dailySentences.map { it.first }.distinct().size)
+    }
+}

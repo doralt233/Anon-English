@@ -1,0 +1,6 @@
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/anon"
+    android:insetLeft="10%"
+    android:insetTop="13%"
+    android:insetRight="16%"
+    android:insetBottom="12%"/>

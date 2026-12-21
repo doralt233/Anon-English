@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Anon English</string>
+    <color name="icon_background">#D5D5D5</color>
+    <style name="Theme.AnonEnglish" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F6F8FA</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

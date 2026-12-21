@@ -1,0 +1,5 @@
+# Copy to writing.properties in this folder for local builds. Keep the real file private.
+MOCK=true
+BASE_URL=https://example.invalid/v1/
+MODEL=
+API_KEY=

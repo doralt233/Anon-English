@@ -1,0 +1,60 @@
+package com.anonenglish.app.data
+
+import com.anonenglish.app.model.WordPair
+
+private fun alternatives(a: String, x: String, b: String, y: String, c: String, z: String) =
+    listOf(WordPair(a, x), WordPair(b, y), WordPair(c, z))
+
+/** Same part of speech, with a related context or similar spelling. Avoid equivalent translations. */
+internal val confusables = mapOf(
+    "improve" to alternatives("approve", "赞成，批准", "maintain", "维持，保养", "prove", "证明，证实"),
+    "choice" to alternatives("chance", "机会，可能性", "decision", "决定，决心", "preference", "偏好，偏爱"),
+    "support" to alternatives("supply", "供应，提供", "suppose", "假设，猜想", "oppose", "反对，抵制"),
+    "local" to alternatives("rural", "乡村的，农村的", "national", "全国的，国家的", "global", "全球的，世界的"),
+    "suggest" to alternatives("request", "请求，要求", "insist", "坚持，坚称", "suspect", "怀疑，猜疑"),
+    "avoid" to alternatives("prevent", "阻止，防止", "ignore", "忽视，不理睬", "delay", "延迟，推迟"),
+    "provide" to alternatives("produce", "生产，制造", "protect", "保护，防护", "receive", "收到，接收"),
+    "attention" to alternatives("intention", "意图，打算", "attraction", "吸引力，魅力", "tension", "紧张，压力"),
+    "ability" to alternatives("effort", "努力，付出", "opportunity", "机会，时机", "responsibility", "责任，职责"),
+    "reduce" to alternatives("remove", "移除，清除", "reuse", "再次使用", "increase", "增加，提高"),
+    "recent" to alternatives("current", "当前的，现行的", "frequent", "频繁的，经常的", "previous", "先前的，上一次的"),
+    "business" to alternatives("industry", "工业，行业", "company", "公司，企业", "profit", "利润，收益"),
+    "social" to alternatives("personal", "个人的，私人的", "cultural", "文化的，文化方面的", "special", "特殊的，特别的"),
+    "consider" to alternatives("compare", "比较，对照", "conclude", "得出结论，结束", "confirm", "确认，证实"),
+    "impact" to alternatives("intention", "意图，目的", "cause", "原因，起因", "reaction", "反应，回应"),
+    "likely" to alternatives("certain", "确定的，必然的", "unlikely", "不太可能的", "lively", "活泼的，生动的"),
+    "similar" to alternatives("identical", "完全相同的", "familiar", "熟悉的，常见的", "opposite", "相反的，对立的"),
+    "health" to alternatives("wealth", "财富，财产", "illness", "疾病，生病", "treatment", "治疗，疗法"),
+    "result" to alternatives("reason", "原因，理由", "process", "过程，步骤", "purpose", "目的，意图"),
+    "learn" to alternatives("teach", "教授，教导", "review", "复习，回顾", "practise", "练习，操练"),
+    "success" to alternatives("progress", "进步，进展", "attempt", "尝试，努力", "failure", "失败，失利"),
+    "different" to alternatives("difficult", "困难的，费力的", "similar", "相似的，类似的", "independent", "独立的，自主的"),
+    "environment" to alternatives("climate", "气候，风气", "pollution", "污染，污染物", "location", "位置，地点"),
+    "change" to alternatives("exchange", "交换，兑换", "challenge", "挑战，质疑", "charge", "收费，充电"),
+    "problem" to alternatives("solution", "解决方案", "reason", "原因，理由", "project", "项目，工程"),
+    "research" to alternatives("resource", "资源，资料", "evidence", "证据，依据", "experiment", "实验，试验"),
+    "skill" to alternatives("knowledge", "知识，学问", "effort", "努力，付出", "training", "训练，培训"),
+    "experience" to alternatives("experiment", "实验，试验", "expectation", "期待，预期", "expression", "表达，表情"),
+    "public" to alternatives("private", "私人的，私有的", "popular", "受欢迎的，流行的", "personal", "个人的，亲自的"),
+    "create" to alternatives("copy", "复制，抄写", "design", "设计，规划", "destroy", "破坏，毁灭"),
+    "acquire" to alternatives("require", "要求，需要", "inquire", "询问，打听", "achieve", "实现，达成"),
+    "consistent" to alternatives("constant", "恒定的，不变的", "confident", "自信的，确信的", "occasional", "偶尔的，间或的"),
+    "insight" to alternatives("sight", "视力，景象", "instinct", "本能，天性", "interest", "兴趣，利益"),
+    "evaluate" to alternatives("calculate", "计算，核算", "estimate", "估算，估计数量", "validate", "验证，确认有效"),
+    "crucial" to alternatives("complex", "复杂的，复合的", "urgent", "紧急的，迫切的", "minor", "次要的，轻微的"),
+    "retain" to alternatives("regain", "重新获得", "release", "释放，放出", "recall", "回想起，召回"),
+    "adapt" to alternatives("adopt", "采用，收养", "accept", "接受，认可", "attach", "附上，贴上"),
+    "perspective" to alternatives("prospect", "前景，前途", "perception", "感知，知觉", "prediction", "预测，预言"),
+    "priority" to alternatives("principle", "原则，原理", "majority", "大多数，多数", "privilege", "特权，优待"),
+    "contribute" to alternatives("distribute", "分发，分配", "attribute", "把……归因于", "consume", "消费，消耗"),
+    "allocate" to alternatives("locate", "定位，找出位置", "collect", "收集，汇集", "accumulate", "积累，积聚"),
+    "assumption" to alternatives("conclusion", "结论，推论", "evidence", "证据，依据", "consumption", "消耗，消费"),
+    "emerge" to alternatives("merge", "合并，融合", "immerse", "浸入，使沉浸", "vanish", "消失，不见"),
+    "diverse" to alternatives("reverse", "相反的，反向的", "uniform", "统一的，一致的", "distant", "遥远的，疏远的"),
+    "imply" to alternatives("apply", "申请，应用", "infer", "推断，推论", "reply", "回答，答复"),
+    "incentive" to alternatives("initiative", "倡议，主动性", "intention", "意图，打算", "obstacle", "障碍，阻碍"),
+    "interpret" to alternatives("interrupt", "打断，中断", "interact", "互动，交流", "interview", "采访，面试"),
+    "precise" to alternatives("concise", "简洁的，精炼的", "approximate", "大概的，近似的", "previous", "先前的，上一次的"),
+    "potential" to alternatives("pressure", "压力，压强", "performance", "表现，业绩", "achievement", "成就，成绩"),
+    "sustain" to alternatives("obtain", "获得，取得", "suspend", "暂停，中止", "restore", "恢复，修复")
+)

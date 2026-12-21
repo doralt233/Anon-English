@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS `words` (`id` INTEGER NOT NULL, `level` TEXT NOT NULL, `english` TEXT NOT NULL, `phonetic` TEXT NOT NULL, `meaning` TEXT NOT NULL, `example` TEXT NOT NULL, `translation` TEXT NOT NULL, PRIMARY KEY(`id`))
+CREATE UNIQUE INDEX IF NOT EXISTS `index_words_level_english` ON `words` (`level`, `english`)
+CREATE TABLE IF NOT EXISTS `study_progress` (`day` INTEGER NOT NULL, `wordId` INTEGER NOT NULL, `remembered` INTEGER NOT NULL, `answeredAt` INTEGER NOT NULL, PRIMARY KEY(`day`, `wordId`), FOREIGN KEY(`wordId`) REFERENCES `words`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )
+CREATE INDEX IF NOT EXISTS `index_study_progress_wordId` ON `study_progress` (`wordId`)
+CREATE TABLE IF NOT EXISTS `mistakes` (`wordId` INTEGER NOT NULL, `times` INTEGER NOT NULL, `lastMissedAt` INTEGER NOT NULL, PRIMARY KEY(`wordId`), FOREIGN KEY(`wordId`) REFERENCES `words`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )
+CREATE TABLE IF NOT EXISTS `check_ins` (`day` INTEGER NOT NULL, `firstLevel` TEXT NOT NULL, PRIMARY KEY(`day`))
