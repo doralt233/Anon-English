@@ -19,6 +19,14 @@ fun interface WritingApi {
 
 class WritingFailure(val messageForUser: String, val httpCode: Int = 0) : Exception(messageForUser)
 
+data class RemoteAiModel(
+    val id: String,
+    val name: String = "",
+    val description: String = "",
+    val contextLength: Int? = null,
+    val isFree: Boolean = false
+)
+
 /**
  * Supports OpenAI-compatible Chat Completions (OpenAI, Gemini OpenAI endpoint, DeepSeek,
  * Qwen DashScope, relays) and native Anthropic Messages API when host is api.anthropic.com.
@@ -94,9 +102,71 @@ class ChatWritingApi(
         base.host.equals("api.moonshot.cn", ignoreCase = true) ||
             base.host.equals("api.moonshot.ai", ignoreCase = true)
 
+    private fun isOpenRouterEndpoint(base: HttpUrl): Boolean =
+        base.host.equals("openrouter.ai", ignoreCase = true)
+
     private fun isZhipuThinkingModel(modelId: String): Boolean {
         val m = modelId.trim().lowercase()
         return m.startsWith("glm-4.5") || m.startsWith("glm-4.7") || m.startsWith("glm-5")
+    }
+
+    private fun validateBaseForModels(): HttpUrl {
+        val trimmed = baseUrl.trim()
+        val base = trimmed.toHttpUrlOrNull()
+        if (base == null || !base.isHttps || base.username.isNotEmpty() || base.password.isNotEmpty() ||
+            base.query != null || base.fragment != null
+        ) {
+            throw WritingFailure("请先填写合法的 HTTPS Base URL 再拉取模型列表。")
+        }
+        if (apiKey.isBlank() && !isOpenRouterEndpoint(base)) {
+            throw WritingFailure("请先填写 API Key 再拉取该接口的模型列表（OpenRouter 支持免 Key 拉取公开列表）。")
+        }
+        return base
+    }
+
+    private fun resolveModelsEndpoint(base: HttpUrl): HttpUrl {
+        val segments = base.pathSegments.filter { it.isNotEmpty() }
+        if (segments.lastOrNull()?.equals("models", ignoreCase = true) == true) return base
+        val stripped = when {
+            segments.size >= 2 &&
+                segments[segments.size - 2].equals("chat", ignoreCase = true) &&
+                segments.last().equals("completions", ignoreCase = true) -> segments.dropLast(2)
+            segments.lastOrNull()?.equals("messages", ignoreCase = true) == true -> segments.dropLast(1)
+            else -> segments
+        }
+        val builder = base.newBuilder().encodedPath("/")
+        stripped.forEach { builder.addPathSegment(it) }
+        builder.addPathSegment("models")
+        return builder.build()
+    }
+
+    /** Fetches available models from OpenAI-compatible, OpenRouter, or Anthropic `/models` endpoints. */
+    suspend fun fetchAvailableModels(): List<RemoteAiModel> {
+        val base = validateBaseForModels()
+        val anthropic = isAnthropicEndpoint(base)
+        val endpoint = resolveModelsEndpoint(base)
+        val trimmedKey = apiKey.trim()
+        val builder = Request.Builder()
+            .url(endpoint)
+            .get()
+            .header("Accept", "application/json")
+        if (anthropic) {
+            builder.header("x-api-key", trimmedKey)
+                .header("anthropic-version", "2023-06-01")
+        } else {
+            if (trimmedKey.isNotEmpty()) {
+                builder.header("Authorization", "Bearer $trimmedKey")
+            }
+            if (isOpenRouterEndpoint(base)) {
+                builder.header("X-Title", "Anon English")
+            }
+        }
+        val body = execute(builder.build())
+        val models = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { parseRemoteModelsResponse(body) }
+        if (models.isEmpty()) {
+            throw WritingFailure("接口已返回数据，但未解析出可用模型列表。")
+        }
+        return models
     }
 
     private fun resolveEndpoint(base: HttpUrl, anthropic: Boolean): HttpUrl {
@@ -560,9 +630,80 @@ class ChatWritingApi(
                 .header("anthropic-version", "2023-06-01")
         } else {
             builder.header("Authorization", "Bearer $trimmedKey")
+            if (isOpenRouterEndpoint(base)) {
+                builder.header("X-Title", "Anon English")
+            }
         }
         return builder.build()
     }
+}
+
+internal fun parseRemoteModelsResponse(body: String): List<RemoteAiModel> {
+    val root = runCatching { Json.parseToJsonElement(body) }.getOrNull() ?: return emptyList()
+    val rawArray: JsonArray = when (root) {
+        is JsonArray -> root
+        is JsonObject -> (root["data"] as? JsonArray)
+            ?: (root["models"] as? JsonArray)
+            ?: return emptyList()
+        else -> return emptyList()
+    }
+
+    fun isZeroPrice(value: JsonElement?): Boolean {
+        val raw = (value as? JsonPrimitive)?.contentOrNull?.trim() ?: return false
+        val num = raw.toDoubleOrNull() ?: return false
+        return num == 0.0
+    }
+
+    fun formatContext(ctx: Int): String = when {
+        ctx >= 1_000_000 -> "${ctx / 1_000_000}M 上下文"
+        ctx >= 1_000 -> "${ctx / 1_000}K 上下文"
+        else -> "$ctx tokens"
+    }
+
+    val parsed = rawArray.mapNotNull { elem ->
+        val obj = elem as? JsonObject ?: return@mapNotNull null
+        if ("id" in obj && (obj["id"] as? JsonPrimitive)?.isString != true) return@mapNotNull null
+        val rawId = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?: (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim()?.removePrefix("models/")
+            ?: return@mapNotNull null
+        if (rawId.isBlank()) return@mapNotNull null
+        val displayName = (
+            (obj["display_name"] as? JsonPrimitive)?.contentOrNull
+                ?: (obj["displayName"] as? JsonPrimitive)?.contentOrNull
+                ?: (obj["name"] as? JsonPrimitive)?.contentOrNull
+            )?.trim().orEmpty().let { n ->
+            if (n.equals(rawId, ignoreCase = true) || n.equals("models/$rawId", ignoreCase = true)) "" else n
+        }
+        val contextLen = (
+            (obj["context_length"] as? JsonPrimitive)?.intOrNull
+                ?: (obj["contextLength"] as? JsonPrimitive)?.intOrNull
+                ?: (obj["max_context_length"] as? JsonPrimitive)?.intOrNull
+                ?: (obj["inputTokenLimit"] as? JsonPrimitive)?.intOrNull
+            )?.takeIf { it > 0 }
+        val pricing = obj["pricing"] as? JsonObject
+        val pricingFree = pricing != null &&
+            isZeroPrice(pricing["prompt"]) &&
+            isZeroPrice(pricing["completion"])
+        val isFree = rawId.endsWith(":free", ignoreCase = true) ||
+            rawId.equals("openrouter/free", ignoreCase = true) ||
+            pricingFree
+        val owner = (obj["owned_by"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val descParts = buildList {
+            if (isFree) add("免费")
+            if (contextLen != null) add(formatContext(contextLen))
+            if (owner.isNotBlank() && !rawId.contains('/')) add(owner)
+        }
+        RemoteAiModel(
+            id = rawId,
+            name = displayName,
+            description = descParts.joinToString(" · "),
+            contextLength = contextLen,
+            isFree = isFree
+        )
+    }
+    return parsed
+        .distinctBy { it.id.lowercase() }
+        .sortedWith(compareByDescending<RemoteAiModel> { it.isFree }.thenBy { it.id.lowercase() })
 }
 
 internal fun defaultExplainSystemPrompt(): String = """

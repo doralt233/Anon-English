@@ -240,6 +240,8 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                     }
                     composable(Tab.Skills.name) {
                         SkillsScreen(
+                            aiConfig = aiConfig,
+                            openAiSettings = { navigator.navigate("ai_settings") { launchSingleTop = true } },
                             state = state,
                             accent = accent,
                             busy = busy,

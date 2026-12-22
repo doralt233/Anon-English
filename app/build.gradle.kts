@@ -1,3 +1,5 @@
+import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -18,6 +20,18 @@ fun setting(name: String): String {
     return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 }
 
+// Both assistants use the original 1.0.0 test certificate on this machine.
+val standardKey = file(providers.environmentVariable("ANON_SIGNING_FILE")
+    .orElse(System.getProperty("user.home") + "/.config/anon-english/standard.keystore").get())
+val standardFingerprint = "e8d8eaf7a5777b8b483f456b7bb6c4def7e4be06ca606563f75b800f391bd5a0"
+if (standardKey.isFile) {
+    val store = KeyStore.getInstance(standardKey, "android".toCharArray())
+    val certificate = requireNotNull(store.getCertificate("androiddebugkey"))
+    val fingerprint = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+        .joinToString("") { "%02x".format(it) }
+    require(fingerprint == standardFingerprint) { "Anon English 签名与 v1.0.0 不一致，已停止构建。" }
+}
+
 android {
     namespace = "com.anonenglish.app"
     compileSdk = 35
@@ -27,17 +41,26 @@ android {
         applicationId = "com.anonenglish.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.1.0"
+        versionCode = 18
+        versionName = "1.2.0"
         buildConfigField("boolean", "MOCK_WRITING", mockWriting.toString())
         for (key in listOf("BASE_URL", "API_KEY", "MODEL")) {
             buildConfigField("String", "WRITING_$key", setting(key))
         }
     }
+    signingConfigs {
+        val debugKey = getByName("debug")
+        if (standardKey.isFile) debugKey.storeFile = standardKey
+        create("standard") {
+            initWith(debugKey)
+            // AGP must fail validateSigningDevice if the official local key is missing.
+            storeFile = standardKey
+        }
+    }
     buildTypes {
         create("device") {
             initWith(getByName("release"))
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("standard")
             matchingFallbacks += "release"
         }
     }
@@ -85,4 +108,13 @@ dependencies {
     testImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+
+// Restoring this task from Gradle's build cache loses Kotlin's local incremental state.
+// Keep up-to-date checks and incremental compilation on the persistent daily mirror.
+if (providers.gradleProperty("anonDaily").isPresent) {
+    tasks.matching { it.name == "compileDebugKotlin" }.configureEach {
+        outputs.doNotCacheIf("Keep local Kotlin incremental state") { true }
+    }
 }

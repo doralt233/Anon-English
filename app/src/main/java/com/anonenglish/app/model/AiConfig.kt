@@ -111,6 +111,18 @@ val aiProviderPresets: List<AiProviderPreset> = listOf(
             AiModelOption("zai-org/GLM-5.3", "GLM-5.3", "智谱最新旗舰托管"),
             AiModelOption("Qwen/Qwen3.8-27B", "Qwen3.8-27B", "通义最新轻量主力")
         )
+    ),
+    AiProviderPreset(
+        id = "openrouter",
+        name = "OpenRouter",
+        defaultBaseUrl = "https://openrouter.ai/api/v1/",
+        models = listOf(
+            AiModelOption("openrouter/free", "Free Router", "自动路由免费模型", "免费"),
+            AiModelOption("openrouter/auto", "Auto Router", "智能路由高性价比模型"),
+            AiModelOption("google/gemini-2.5-flash", "Gemini 2.5 Flash", "高速均衡主力"),
+            AiModelOption("anthropic/claude-sonnet-4", "Claude Sonnet 4", "写作与润色强项"),
+            AiModelOption("openai/gpt-4o-mini", "GPT-4o Mini", "轻量高性价比")
+        )
     )
 )
 
@@ -135,7 +147,8 @@ data class CustomAiProvider(
 data class CustomAiModel(
     val id: String,
     val label: String = "",
-    val note: String = ""
+    val note: String = "",
+    val badge: String = ""
 )
 
 enum class AiReasoningMode(val label: String, val note: String) {
@@ -256,7 +269,8 @@ data class AiConfig(
     val defaultTopP: Double? = null,
     val modelOverrides: Map<String, ModelParamOverride> = emptyMap(),
     val customProviders: List<CustomAiProvider> = emptyList(),
-    val customModels: Map<String, List<CustomAiModel>> = emptyMap()
+    val customModels: Map<String, List<CustomAiModel>> = emptyMap(),
+    val hiddenModels: Set<String> = emptySet()
 ) {
     fun modelOverrideFor(providerId: String, modelId: String): ModelParamOverride {
         if (modelId.isBlank()) return ModelParamOverride()
@@ -293,10 +307,23 @@ data class AiConfig(
     }
     fun allProviderPresets(): List<AiProviderPreset> {
         val builtIn = aiProviderPresets.map { preset ->
-            val extras = customModels[preset.id].orEmpty()
+            val userList = customModels[preset.id].orEmpty()
+            val userById = userList.associateBy { it.id.lowercase() }
+            val mergedBuiltIn = preset.models.map { base ->
+                val custom = userById[base.id.lowercase()]
+                if (custom != null) {
+                    AiModelOption(
+                        id = custom.id,
+                        label = custom.label.ifBlank { base.label },
+                        note = custom.note.ifBlank { base.note },
+                        badge = custom.badge
+                    )
+                } else base
+            }
+            val extras = userList
                 .filter { cm -> preset.models.none { it.id.equals(cm.id, ignoreCase = true) } }
-                .map { AiModelOption(it.id, it.label.ifBlank { it.id }, it.note.ifBlank { "自定义模型" }, "") }
-            preset.copy(models = preset.models + extras)
+                .map { AiModelOption(it.id, it.label.ifBlank { it.id }, it.note.ifBlank { "自定义模型" }, it.badge) }
+            preset.copy(models = mergedBuiltIn + extras)
         }
         val userPresets = customProviders.map { cp ->
             val extras = customModels[cp.id].orEmpty()
@@ -305,12 +332,16 @@ data class AiConfig(
                     add(AiModelOption(cp.defaultModel, cp.defaultModel, "接口默认模型"))
                 }
                 extras.forEach {
-                    add(AiModelOption(it.id, it.label.ifBlank { it.id }, it.note.ifBlank { "自定义模型" }))
+                    add(AiModelOption(it.id, it.label.ifBlank { it.id }, it.note.ifBlank { "自定义模型" }, it.badge))
                 }
             }
             AiProviderPreset(cp.id, cp.name, cp.baseUrl, merged)
         }
-        return builtIn + userPresets
+        return (builtIn + userPresets).map { preset ->
+            preset.copy(models = preset.models.filterNot {
+                modelOverrideKey(preset.id, it.id) in hiddenModels
+            }.sortedByDescending { it.badge.isNotBlank() })
+        }
     }
 
     fun matchedProviderPreset(): AiProviderPreset {
@@ -321,6 +352,9 @@ data class AiConfig(
 
     fun isCustomModel(providerId: String, modelId: String): Boolean =
         customModels[providerId].orEmpty().any { it.id.equals(modelId, ignoreCase = true) }
+
+    fun customModelFor(providerId: String, modelId: String): CustomAiModel? =
+        customModels[providerId].orEmpty().firstOrNull { it.id.equals(modelId, ignoreCase = true) }
 
     fun addCustomProvider(name: String, url: String, defaultModel: String): AiConfig {
         val cleanName = name.trim().take(24)
@@ -361,6 +395,7 @@ data class AiConfig(
             baseUrl.trim().trimEnd('/').equals(target.baseUrl.trim().trimEnd('/'), ignoreCase = true)
         val updated = copy(
             customProviders = nextProviders,
+            hiddenModels = hiddenModels.filterNot { it.startsWith(prefix) }.toSet(),
             customModels = nextModels,
             savedProviders = nextSaved,
             modelOverrides = nextOverrides
@@ -371,33 +406,120 @@ data class AiConfig(
         } else updated
     }
 
-    fun addCustomModel(providerId: String, modelId: String, label: String = "", note: String = ""): AiConfig {
+    fun addCustomModel(
+        providerId: String,
+        modelId: String,
+        label: String = "",
+        note: String = "",
+        badge: String = "",
+        selectAfterAdd: Boolean = true
+    ): AiConfig {
         val cleanId = modelId.trim()
         if (cleanId.isEmpty()) return this
         val cleanLabel = label.trim().ifBlank { cleanId }.take(32)
         val cleanNote = note.trim().ifBlank { "自定义模型" }.take(36)
+        val cleanBadge = badge.trim().take(12)
         val existing = customModels[providerId].orEmpty()
-        val updatedList = existing.filterNot { it.id.equals(cleanId, ignoreCase = true) } +
-            CustomAiModel(cleanId, cleanLabel, cleanNote)
+        val existingIndex = existing.indexOfFirst { it.id.equals(cleanId, ignoreCase = true) }
+        val entry = CustomAiModel(cleanId, cleanLabel, cleanNote, cleanBadge)
+        val updatedList = if (existingIndex >= 0) {
+            existing.toMutableList().apply { this[existingIndex] = entry }
+        } else {
+            existing + entry
+        }
         return copy(
+            hiddenModels = hiddenModels - modelOverrideKey(providerId, cleanId),
             customModels = customModels + (providerId to updatedList),
-            model = cleanId
+            model = if (selectAfterAdd) cleanId else model
+        )
+    }
+
+    fun updateCustomModel(
+        providerId: String,
+        originalModelId: String,
+        newModelId: String,
+        label: String,
+        note: String,
+        badge: String = ""
+    ): AiConfig {
+        val cleanOld = originalModelId.trim()
+        val cleanNew = newModelId.trim()
+        if (cleanOld.isEmpty() || cleanNew.isEmpty()) return this
+        val cleanLabel = label.trim().ifBlank { cleanNew }.take(32)
+        val cleanNote = note.trim().ifBlank { "自定义模型" }.take(36)
+        val cleanBadge = badge.trim().take(12)
+        val existing = customModels[providerId].orEmpty()
+        val idx = existing.indexOfFirst { it.id.equals(cleanOld, ignoreCase = true) }
+        val updatedEntry = CustomAiModel(cleanNew, cleanLabel, cleanNote, cleanBadge)
+        val nextList = buildList {
+            if (idx >= 0) {
+                existing.forEachIndexed { i, item ->
+                    if (i == idx) {
+                        add(updatedEntry)
+                    } else if (!item.id.equals(cleanNew, ignoreCase = true)) {
+                        add(item)
+                    }
+                }
+            } else {
+                existing.filterNot { it.id.equals(cleanNew, ignoreCase = true) }.forEach { add(it) }
+                add(updatedEntry)
+            }
+        }
+        val oldKey = modelOverrideKey(providerId, cleanOld)
+        val newKey = modelOverrideKey(providerId, cleanNew)
+        val nextOverrides = if (oldKey != newKey && oldKey in modelOverrides) {
+            val carried = modelOverrides.getValue(oldKey)
+            (modelOverrides - oldKey) + (newKey to carried)
+        } else {
+            modelOverrides
+        }
+        val hidden = if (oldKey != newKey && isPreset(providerId, cleanOld)) hiddenModels + oldKey else hiddenModels
+        return copy(
+            hiddenModels = hidden - newKey,
+            customModels = customModels + (providerId to nextList),
+            modelOverrides = nextOverrides
+        ).replaceSelection(providerId, oldKey, cleanNew)
+    }
+
+    private fun isPreset(pid: String, id: String): Boolean =
+        aiProviderPresets.find { it.id == pid }?.models.orEmpty().any { it.id.equals(id, true) } ||
+            customProviders.any { it.id == pid && it.defaultModel.equals(id, true) }
+
+    private fun replaceSelection(pid: String, key: String, replacement: String): AiConfig {
+        val active = providerIdForEndpoint(baseUrl, model, customProviders) == pid &&
+            modelOverrideKey(pid, model) == key
+        return copy(
+            model = if (active && !model.equals(replacement, true)) replacement else model,
+            savedProviders = savedProviders.mapValues { (id, profile) ->
+                if (id == pid && modelOverrideKey(pid, profile.model) == key)
+                    profile.copy(model = replacement) else profile
+            }
         )
     }
 
     fun removeCustomModel(providerId: String, modelId: String): AiConfig {
-        val existing = customModels[providerId].orEmpty()
-        val nextList = existing.filterNot { it.id.equals(modelId, ignoreCase = true) }
-        val nextMap = if (nextList.isEmpty()) customModels - providerId else customModels + (providerId to nextList)
-        val nextProviders = customProviders.map { cp ->
-            if (cp.id == providerId && cp.defaultModel.equals(modelId, ignoreCase = true)) {
-                cp.copy(defaultModel = nextList.firstOrNull()?.id.orEmpty())
-            } else cp
-        }
+        val key = modelOverrideKey(providerId, modelId)
+        val rest = customModels[providerId].orEmpty().filterNot { it.id.equals(modelId, true) }
         return copy(
-            customProviders = nextProviders,
-            customModels = nextMap,
-            modelOverrides = modelOverrides - modelOverrideKey(providerId, modelId)
+            hiddenModels = if (isPreset(providerId, modelId)) hiddenModels + key else hiddenModels,
+            customModels = if (rest.isEmpty()) customModels - providerId else customModels + (providerId to rest),
+            modelOverrides = modelOverrides - key
+        ).replaceSelection(providerId, key, "")
+    }
+
+    fun resetModelList(pid: String): AiConfig {
+        val restored = copy(
+            hiddenModels = hiddenModels.filterNot { it.startsWith(pid.lowercase() + "::") }.toSet(),
+            customModels = customModels - pid
+        )
+        val defaults = restored.allProviderPresets().firstOrNull { it.id == pid } ?: return this
+        val fallback = defaults.models.firstOrNull()?.id.orEmpty()
+        fun valid(id: String) = defaults.models.any { modelOverrideKey(pid, it.id) == modelOverrideKey(pid, id) }
+        return restored.copy(
+            model = if (providerIdForEndpoint(baseUrl, model, customProviders) == pid && !valid(model)) fallback else model,
+            savedProviders = savedProviders.mapValues { (id, profile) ->
+                if (id == pid && !valid(profile.model)) profile.copy(model = fallback) else profile
+            }
         )
     }
 
@@ -498,7 +620,7 @@ data class AiConfig(
                 CustomAiProvider(it.id.trim(), it.name.trim(), it.baseUrl.trim(), it.defaultModel.trim())
             }.filter { it.id.isNotBlank() && it.name.isNotBlank() && it.baseUrl.isNotBlank() }.distinctBy { it.id },
             customModels = customModels.mapValues { (_, list) ->
-                list.map { CustomAiModel(it.id.trim(), it.label.trim(), it.note.trim()) }
+                list.map { CustomAiModel(it.id.trim(), it.label.trim(), it.note.trim(), it.badge.trim().take(12)) }
                     .filter { it.id.isNotBlank() }
                     .distinctBy { it.id.lowercase() }
             }.filterValues { it.isNotEmpty() },

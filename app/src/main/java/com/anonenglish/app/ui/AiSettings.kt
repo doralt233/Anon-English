@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anonenglish.app.data.remote.ChatWritingApi
+import com.anonenglish.app.data.remote.RemoteAiModel
 import com.anonenglish.app.data.remote.WritingFailure
 import com.anonenglish.app.data.remote.defaultExplainSystemPrompt
 import com.anonenglish.app.model.*
@@ -45,6 +48,14 @@ private enum class ModelTierFilter(val label: String) {
     FREE("仅免费"),
     PAID("付费档")
 }
+
+private data class ModelEditorRequest(
+    val originalModelId: String? = null,
+    val initialModelId: String = "",
+    val initialLabel: String = "",
+    val initialNote: String = "",
+    val initialFree: Boolean = false
+)
 
 private const val ZHIPU_PAYG_URL = "https://open.bigmodel.cn/api/paas/v4/"
 private const val ZHIPU_CODING_URL = "https://open.bigmodel.cn/api/coding/paas/v4/"
@@ -66,7 +77,7 @@ fun AiSettingsScreen(
     var activeProviderId by remember(aiConfig) { mutableStateOf(matchedProvider(aiConfig).id) }
     var tierFilter by remember(activeProviderId) { mutableStateOf(ModelTierFilter.ALL) }
     var siliconPro by remember(aiConfig) { mutableStateOf(aiConfig.model.trim().startsWith("Pro/", ignoreCase = true)) }
-    val allProviders = remember(draft.customProviders, draft.customModels) { draft.allProviderPresets() }
+    val allProviders = remember(draft.customProviders, draft.customModels, draft.hiddenModels) { draft.allProviderPresets() }
     val activeProvider = remember(activeProviderId, allProviders) {
         allProviders.firstOrNull { it.id == activeProviderId } ?: allProviders.first()
     }
@@ -88,7 +99,64 @@ fun AiSettingsScreen(
     var testSuccess by remember { mutableStateOf<Boolean?>(null) }
     var testMessage by remember { mutableStateOf<String?>(null) }
     var showAddProviderDialog by remember { mutableStateOf(false) }
-    var showAddModelDialog by remember { mutableStateOf(false) }
+    var resetList by remember(activeProvider.id) { mutableStateOf(false) }
+    var removing by remember(activeProvider.id) { mutableStateOf<AiModelOption?>(null) }
+    var modelEditor by remember { mutableStateOf<ModelEditorRequest?>(null) }
+    var showFetchModelsDialog by remember { mutableStateOf(false) }
+    // A model catalogue is scoped to the exact endpoint and the active account.
+    val catalogueUrl = draft.baseUrl.trim().ifBlank { activeProvider.defaultBaseUrl }
+    val catalogueKey = draft.apiKey.trim()
+    var fetchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var fetchingModels by remember(catalogueUrl, catalogueKey) { mutableStateOf(false) }
+    var fetchModelsError by remember(catalogueUrl, catalogueKey) { mutableStateOf<String?>(null) }
+    var fetchedModels by remember(catalogueUrl, catalogueKey) { mutableStateOf<List<RemoteAiModel>>(emptyList()) }
+    var fetchQuery by remember(catalogueUrl, catalogueKey) { mutableStateOf("") }
+    var fetchOnlyFree by remember(catalogueUrl, catalogueKey) { mutableStateOf(false) }
+
+    fun closeCatalogue() {
+        fetchJob?.cancel()
+        fetchJob = null
+        fetchingModels = false
+        showFetchModelsDialog = false
+    }
+
+    fun effectiveBaseUrlForActive(): String =
+        draft.baseUrl.trim().ifBlank { activeProvider.defaultBaseUrl }
+
+    fun launchFetchModels(force: Boolean = false) {
+        val targetUrl = effectiveBaseUrlForActive()
+        showFetchModelsDialog = true
+        if (!force && fetchedModels.isNotEmpty() && fetchModelsError == null) {
+            return
+        }
+        val queryConfig = draft.withEndpoint(targetUrl).sanitized()
+        fetchJob?.cancel()
+        fetchingModels = true
+        fetchModelsError = null
+        if (force) {
+            fetchOnlyFree = false
+            fetchQuery = ""
+            fetchedModels = emptyList()
+        }
+        fetchJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                val list = ChatWritingApi.from(queryConfig).fetchAvailableModels()
+                fetchedModels = list
+                fetchModelsError = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fetchModelsError = when (e) {
+                    is WritingFailure -> e.messageForUser
+                    is IOException -> "网络请求失败（${e.message ?: "请检查网络或代理"}），请稍后重试。"
+                    else -> "拉取模型列表失败：${e.message ?: "未知错误"}"
+                }
+            } finally {
+                if (kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job] === fetchJob) fetchingModels = false
+            }
+        }
+        fetchJob?.start()
+    }
 
     Column(
         Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
@@ -348,25 +416,73 @@ fun AiSettingsScreen(
                                     modifier = Modifier.padding(top = 4.dp)
                                 )
                             }
+                            "openrouter" -> {
+                                Text(
+                                    "提示：OpenRouter 聚合全球主流与免费模型，支持直接点下方「联网拉取」免 Key 获取实时全量模型并收藏备注。",
+                                    color = Muted,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
                         }
                     }
+                }
+                if (activeProvider.id == "openrouter" && tierFilter != ModelTierFilter.PAID) {
+                    Text(
+                        "OpenRouter 支持免 Key 一键联网拉取全量模型列表，拉取后可按「免费」筛选、直接切换或收藏并修改备注名。",
+                        color = Muted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
                 Row(
                     Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("${activeProvider.name} 可选模型", fontSize = 12.sp, color = Muted, fontWeight = FontWeight.Medium)
-                    TextButton(
-                        onClick = withFeedback { showAddModelDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.heightIn(min = 28.dp).testTag("aiAddModel")
-                    ) {
-                        Text("+ 添加自定义模型", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "${activeProvider.name} 可选模型",
+                        fontSize = 12.sp,
+                        color = Muted,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = withFeedback {
+                                fetchQuery = ""
+                                fetchOnlyFree = false
+                                launchFetchModels(force = false)
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 28.dp).testTag("aiFetchModels")
+                        ) {
+                            Text("联网拉取", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(
+                            onClick = withFeedback {
+                                modelEditor = ModelEditorRequest(
+                                    originalModelId = null,
+                                    initialModelId = ""
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 28.dp).testTag("aiAddModel")
+                        ) {
+                            Text("+ 添加模型", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("点铅笔修改免费标签。价格以服务商为准，改完请保存配置。", Modifier.weight(1f), color = Muted, fontSize = 11.sp)
+                    TextButton(onClick = withFeedback { resetList = true }, modifier = Modifier.testTag("restoreModelList")) {
+                        Text("恢复默认列表", fontSize = 12.sp)
                     }
                 }
                 if (visibleModels.isEmpty()) {
-                    Text("当前接口还没有模型预设，点右上角「+ 添加自定义模型」或在下方输入模型 ID。", color = Muted, fontSize = 12.sp)
+                    Text("当前接口还没有模型预设，可点右上角「联网拉取」或「+ 添加模型」，或在下方手动输入模型 ID。", color = Muted, fontSize = 12.sp)
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     visibleModels.chunked(2).forEach { pair ->
@@ -427,7 +543,8 @@ fun AiSettingsScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1
                                             )
-                                        } else if (customModel) {
+                                        }
+                                        if (customModel) {
                                             Text(
                                                 "自添",
                                                 Modifier
@@ -438,12 +555,6 @@ fun AiSettingsScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1
                                             )
-                                            IconButton(
-                                                onClick = withFeedback { draft = draft.removeCustomModel(activeProvider.id, option.id) },
-                                                modifier = Modifier.size(18.dp).testTag("removeCustomModel_${option.id}")
-                                            ) {
-                                                Icon(Glyphs.Close, "删除自定义模型", Modifier.size(12.dp), tint = Muted)
-                                            }
                                         }
                                     }
                                     Text(option.note, fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -467,6 +578,29 @@ fun AiSettingsScreen(
                                                 fontSize = 9.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
+                                        }
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        IconButton(
+                                            onClick = withFeedback {
+                                                val saved = draft.customModelFor(activeProvider.id, option.id)
+                                                modelEditor = ModelEditorRequest(
+                                                    originalModelId = option.id,
+                                                    initialModelId = saved?.id ?: option.id,
+                                                    initialLabel = saved?.label ?: option.label,
+                                                    initialNote = saved?.note ?: option.note,
+                                                    initialFree = (saved?.badge ?: option.badge).isNotBlank()
+                                                )
+                                            },
+                                            modifier = Modifier.size(44.dp).testTag("editCustomModel_${option.id}")
+                                        ) {
+                                            Icon(Glyphs.Pencil, "编辑模型 ${option.label}", Modifier.size(18.dp), tint = AccentColor)
+                                        }
+                                        IconButton(
+                                            onClick = withFeedback { removing = option },
+                                            modifier = Modifier.size(44.dp).testTag("removeCustomModel_${option.id}")
+                                        ) {
+                                            Icon(Glyphs.Close, "删除模型 ${option.label}", Modifier.size(18.dp), tint = Muted)
                                         }
                                     }
                                 }
@@ -646,14 +780,26 @@ fun AiSettingsScreen(
                         }
                         Text(if (testing) "测试中…" else "测试连接", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    Text(
-                        "自动兼容 OpenAI 协议（含中转站）与 Anthropic 原生协议",
-                        color = Muted,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.weight(1f)
-                    )
+                    OutlinedButton(
+                        enabled = !fetchingModels,
+                        onClick = withFeedback {
+                            fetchQuery = ""
+                            fetchOnlyFree = false
+                            launchFetchModels(force = false)
+                        },
+                        modifier = Modifier.testTag("aiFetchModelsBottom"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(if (fetchingModels) "拉取中…" else "拉取模型", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "自动兼容 OpenAI 协议（含 OpenRouter / 中转站）与 Anthropic 原生协议",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
                 testMessage?.let { msg ->
                     val ok = testSuccess == true
                     Spacer(Modifier.height(10.dp))
@@ -1423,21 +1569,272 @@ fun AiSettingsScreen(
         )
     }
 
-    if (showAddModelDialog) {
-        var modelId by remember { mutableStateOf(draft.model.trim()) }
-        var label by remember { mutableStateOf("") }
-        var note by remember { mutableStateOf("") }
+    if (showFetchModelsDialog) {
+        val targetUrl = effectiveBaseUrlForActive()
+        val hasFreeRemote = remember(fetchedModels) { fetchedModels.any { it.isFree } }
+        val filteredRemote = remember(fetchedModels, fetchQuery, fetchOnlyFree) {
+            val q = fetchQuery.trim().lowercase()
+            fetchedModels.filter { item ->
+                (!fetchOnlyFree || item.isFree) && (
+                    q.isEmpty() ||
+                        item.id.lowercase().contains(q) ||
+                        item.name.lowercase().contains(q) ||
+                        item.description.lowercase().contains(q)
+                    )
+            }
+        }
         AlertDialog(
-            onDismissRequest = { showAddModelDialog = false },
-            title = { Text("添加模型到「${activeProvider.name}」") },
+            onDismissRequest = { closeCatalogue() },
+            title = {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("${activeProvider.name} 在线模型列表", fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(
+                        enabled = !fetchingModels,
+                        onClick = withFeedback { launchFetchModels(force = true) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 28.dp).testTag("aiRefreshRemoteModels")
+                    ) { Text("刷新", fontSize = 12.sp) }
+                }
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("添加后可在「${activeProvider.name}」的预设卡片中一键点选。", color = Muted, fontSize = 12.sp)
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        targetUrl,
+                        color = Muted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    when {
+                        fetchingModels -> {
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text("正在联网拉取模型列表…", fontSize = 13.sp, color = Muted)
+                            }
+                        }
+                        fetchModelsError != null -> {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .background(aiErrBg, RoundedCornerShape(12.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(fetchModelsError.orEmpty(), color = aiErrInk, fontSize = 12.5.sp, lineHeight = 18.sp)
+                                OutlinedButton(
+                                    onClick = withFeedback { launchFetchModels(force = true) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) { Text("重新拉取", fontSize = 12.sp) }
+                            }
+                        }
+                        else -> {
+                            val freeCount = remember(fetchedModels) { fetchedModels.count { it.isFree } }
+                            Text(
+                                if (freeCount > 0) "共拉取 ${fetchedModels.size} 个模型（含 $freeCount 个免费），点击即切换，点「收藏」可加到常用并自定义备注"
+                                else "共拉取 ${fetchedModels.size} 个模型，点击即可切换，点「收藏」可加到常用并自定义备注",
+                                color = Muted,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp
+                            )
+                            OutlinedTextField(
+                                value = fetchQuery,
+                                onValueChange = { fetchQuery = it },
+                                placeholder = { Text("搜索模型 ID 或名称，如 gemini / claude / free", color = Muted, fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("aiRemoteModelSearch"),
+                                shape = RoundedCornerShape(12.dp),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp)
+                            )
+                            if (hasFreeRemote) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = !fetchOnlyFree,
+                                        onClick = withFeedback { fetchOnlyFree = false },
+                                        border = null,
+                                        label = { Text("全部 (${fetchedModels.size})", fontSize = 11.5.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = fetchOnlyFree,
+                                        onClick = withFeedback { fetchOnlyFree = true },
+                                        border = null,
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = aiOkBg,
+                                            selectedLabelColor = aiOkInk,
+                                            containerColor = Track,
+                                            labelColor = Muted
+                                        ),
+                                        modifier = Modifier.testTag("aiRemoteOnlyFree"),
+                                        label = { Text("仅免费 ($freeCount)", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                                    )
+                                }
+                            }
+                            if (filteredRemote.isEmpty()) {
+                                Text("没有匹配「$fetchQuery」的模型，请换个关键词试试。", color = Muted, fontSize = 12.5.sp, modifier = Modifier.padding(vertical = 12.dp))
+                            } else {
+                                LazyColumn(
+                                    Modifier.fillMaxWidth().heightIn(max = 330.dp).testTag("aiRemoteModelList"),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items(filteredRemote, key = { it.id }) { item ->
+                                        val isCurrent = draft.model.trim().equals(item.id, ignoreCase = true)
+                                        val isSavedCustom = draft.isCustomModel(activeProvider.id, item.id)
+                                        Row(
+                                            Modifier.fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (isCurrent) SoftAccent else Color(0xFFF7F7FA))
+                                                .border(
+                                                    1.dp,
+                                                    if (isCurrent) AccentColor else Line,
+                                                    RoundedCornerShape(12.dp)
+                                                )
+                                                .clickable(onClick = withFeedback {
+                                                    testMessage = null
+                                                    draft = draft.withEndpoint(targetUrl).copy(model = item.id)
+                                                    closeCatalogue()
+                                                })
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    Text(
+                                                        item.name.ifBlank { item.id },
+                                                        fontSize = 13.sp,
+                                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                                                        color = if (isCurrent) AccentColor else MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    if (item.isFree) {
+                                                        Text(
+                                                            "免费",
+                                                            Modifier.background(aiOkBg, CircleShape).padding(horizontal = 5.dp, vertical = 1.dp),
+                                                            color = aiOkInk,
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    item.id,
+                                                    fontSize = 11.sp,
+                                                    color = Muted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (item.description.isNotBlank()) {
+                                                    Text(
+                                                        item.description,
+                                                        fontSize = 10.5.sp,
+                                                        color = Muted.copy(alpha = 0.85f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            TextButton(
+                                                onClick = withFeedback {
+                                                    val existing = activeProvider.models.firstOrNull { it.id.equals(item.id, true) }
+                                                    modelEditor = if (existing != null) {
+                                                        ModelEditorRequest(
+                                                            originalModelId = existing.id,
+                                                            initialModelId = existing.id,
+                                                            initialLabel = existing.label,
+                                                            initialNote = existing.note,
+                                                            initialFree = existing.badge.isNotBlank()
+                                                        )
+                                                    } else {
+                                                        ModelEditorRequest(
+                                                            originalModelId = null,
+                                                            initialModelId = item.id,
+                                                            initialLabel = item.name.take(32),
+                                                            initialNote = item.description.take(36),
+                                                            initialFree = item.isFree
+                                                        )
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                modifier = Modifier.heightIn(min = 28.dp)
+                                            ) {
+                                                Text(if (isSavedCustom) "改备注" else "+ 收藏", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = withFeedback { closeCatalogue() }) { Text("关闭") }
+            }
+        )
+    }
+
+    if (resetList || removing != null) {
+        val item = removing
+        fun closeConfirmation() { resetList = false; removing = null }
+        AlertDialog(
+            onDismissRequest = { closeConfirmation() },
+            title = { Text(if (item == null) "恢复默认模型列表？" else "移除模型？") },
+            text = {
+                Text(if (item == null)
+                    "将恢复「${activeProvider.name}」的初始模型和免费标签，移除本接口新增的模型和备注。保留 API Key、参数和其他接口。"
+                else "从「${activeProvider.name}」移除 ${item.label} 和该模型的参数。若正在使用，请重新选择模型。")
+            },
+            confirmButton = {
+                TextButton(onClick = withFeedback {
+                    draft = if (item == null) draft.resetModelList(activeProvider.id)
+                        else draft.removeCustomModel(activeProvider.id, item.id)
+                    tierFilter = ModelTierFilter.ALL
+                    testMessage = null
+                    closeConfirmation()
+                }, modifier = Modifier.testTag("confirmModelChange")) { Text(if (item == null) "恢复默认" else "移除") }
+            },
+            dismissButton = { TextButton(onClick = { closeConfirmation() }) { Text("取消") } }
+        )
+    }
+
+    modelEditor?.let { req ->
+        val isEditing = req.originalModelId != null
+        var modelId by remember(req) { mutableStateOf(req.initialModelId) }
+        var label by remember(req) { mutableStateOf(req.initialLabel) }
+        var note by remember(req) { mutableStateOf(req.initialNote) }
+        var markFree by remember(req) { mutableStateOf(req.initialFree) }
+        val collision = activeProvider.models.any {
+            it.id.equals(modelId.trim(), true) && !it.id.equals(req.originalModelId, true)
+        }
+        AlertDialog(
+            onDismissRequest = { modelEditor = null },
+            title = {
+                Text(if (isEditing) "编辑模型名称与备注" else "添加模型到「${activeProvider.name}」")
+            },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (isEditing) "可随时修改显示名称、备注、免费标记或模型 ID，已调参数会自动保留。"
+                        else "添加后可在「${activeProvider.name}」的预设卡片中一键点选，并可随时修改名称和备注。",
+                        color = Muted,
+                        fontSize = 12.sp
+                    )
                     OutlinedTextField(
                         value = modelId,
+                        isError = collision,
+                        supportingText = { if (collision) Text("该模型已在列表中，请点铅笔编辑") },
                         onValueChange = { modelId = it.take(120) },
                         label = { Text("模型 ID（必填）") },
-                        placeholder = { Text("例如：glm-5.4 / qwen3-max") },
+                        placeholder = { Text("例如：google/gemini-2.5-flash / glm-5.4") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("customModelId")
                     )
@@ -1445,33 +1842,64 @@ fun AiSettingsScreen(
                         value = label,
                         onValueChange = { label = it.take(32) },
                         label = { Text("显示名称（选填）") },
-                        placeholder = { Text("留空则直接显示模型 ID") },
+                        placeholder = { Text("例如：主力写作 / 免费快译（留空显示模型 ID）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("customModelLabel")
                     )
                     OutlinedTextField(
                         value = note,
                         onValueChange = { note = it.take(36) },
-                        label = { Text("简短备注（选填）") },
-                        placeholder = { Text("例如：百炼托管 / 速度快") },
+                        label = { Text("备注说明（选填）") },
+                        placeholder = { Text("例如：OpenRouter 免费 / 适合作文精批") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("customModelNote")
                     )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("标记为免费模型", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Switch(
+                            checked = markFree,
+                            onCheckedChange = { markFree = it },
+                            modifier = Modifier.testTag("customModelFreeSwitch")
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = modelId.isNotBlank(),
+                    enabled = modelId.isNotBlank() && !collision,
                     onClick = withFeedback {
-                        draft = draft.addCustomModel(activeProvider.id, modelId, label, note)
+                        val badge = if (markFree) "免费" else ""
+                        draft = if (isEditing) {
+                            draft.updateCustomModel(
+                                providerId = activeProvider.id,
+                                originalModelId = req.originalModelId!!,
+                                newModelId = modelId,
+                                label = label,
+                                note = note,
+                                badge = badge
+                            )
+                        } else {
+                            draft.addCustomModel(
+                                providerId = activeProvider.id,
+                                modelId = modelId,
+                                label = label,
+                                note = note,
+                                badge = badge
+                            )
+                        }
+                        tierFilter = ModelTierFilter.ALL
                         testMessage = null
-                        showAddModelDialog = false
+                        modelEditor = null
                     },
                     modifier = Modifier.testTag("confirmAddModel")
-                ) { Text("添加到列表") }
+                ) { Text(if (isEditing) "保存修改" else "添加到列表") }
             },
             dismissButton = {
-                TextButton(onClick = withFeedback { showAddModelDialog = false }) { Text("取消") }
+                TextButton(onClick = withFeedback { modelEditor = null }) { Text("取消") }
             }
         )
     }

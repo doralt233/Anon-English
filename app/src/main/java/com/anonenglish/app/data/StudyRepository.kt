@@ -255,7 +255,8 @@ class RoomStudyRepository(
             defaultTopP = defaultTopP,
             modelOverrides = savedModelOverrides,
             customProviders = savedCustomProviders,
-            customModels = savedCustomModels
+            customModels = savedCustomModels,
+            hiddenModels = preferences.getStringSet("ai_hidden_models", null).orEmpty().toSet()
         )
     }
     override fun aiConfig(config: AiConfig) {
@@ -265,6 +266,7 @@ class RoomStudyRepository(
             .putString("ai_base_url", clean.baseUrl)
             .putString("ai_api_key", clean.apiKey)
             .putString("ai_model", clean.model)
+            .putStringSet("ai_hidden_models", clean.hiddenModels)
             .putBoolean("ai_include_rubric", clean.includeRubric)
             .putBoolean("ai_include_reference", clean.includeReference)
             .putBoolean("ai_include_explain_passage", clean.includeExplainPassage)

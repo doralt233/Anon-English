@@ -338,8 +338,20 @@ class GithubUpdater internal constructor(
     private fun invokeInstaller(apkFile: File): InstallLaunchResult =
         installerInvoker?.invoke(apkFile) ?: launchInstaller(apkFile)
 
+    @Suppress("DEPRECATION")
     fun launchInstaller(apkFile: File): InstallLaunchResult {
         require(isValidApkZip(apkFile)) { "安装包不存在或已损坏，请重新下载" }
+        val pm = context.packageManager
+        val flags = android.content.pm.PackageManager.GET_SIGNATURES
+        val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+        require(archive != null && archive.packageName == context.packageName) {
+            "安装包损坏或应用名称不匹配，请重新下载。"
+        }
+        val installed = pm.getPackageInfo(context.packageName, flags)
+        val signatures = installed.signatures.orEmpty().toSet()
+        require(signatures.isNotEmpty() && signatures == archive.signatures.orEmpty().toSet()) {
+            "安装包与当前版本签名不同，不能直接覆盖。请保留原应用并先导出学习备份。"
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {

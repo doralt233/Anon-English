@@ -173,22 +173,25 @@ class UpdateViewModel internal constructor(
             is UpdateDownloadState.ReadyToInstall -> s.verifiedSha256
             else -> false
         }
-        val file = File(path)
-        try {
-            val res = updater.launchInstaller(file)
-            _uiState.update {
-                it.copy(
-                    downloadState = if (res == GithubUpdater.InstallLaunchResult.PERMISSION_REQUIRED) {
-                        UpdateDownloadState.PermissionRequired(path, verified)
-                    } else {
-                        UpdateDownloadState.ReadyToInstall(path, verified, usedUrl = "")
-                    }
-                )
-            }
-        } catch (e: Exception) {
-            val fallback = _uiState.value.promptRelease?.let { updater.buildApkCandidateUrls(it).firstOrNull() ?: it.htmlUrl }
-            _uiState.update {
-                it.copy(downloadState = UpdateDownloadState.Failed(e.message ?: "无法调起安装器", fallback))
+        if (downloadJob?.isActive == true) return
+        downloadJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val file = File(path)
+            try {
+                val res = updater.launchInstaller(file)
+                _uiState.update {
+                    it.copy(
+                        downloadState = if (res == GithubUpdater.InstallLaunchResult.PERMISSION_REQUIRED) {
+                            UpdateDownloadState.PermissionRequired(path, verified)
+                        } else {
+                            UpdateDownloadState.ReadyToInstall(path, verified, usedUrl = "")
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                val fallback = _uiState.value.promptRelease?.let { updater.buildApkCandidateUrls(it).firstOrNull() ?: it.htmlUrl }
+                _uiState.update {
+                    it.copy(downloadState = UpdateDownloadState.Failed(e.message ?: "无法调起安装器", fallback))
+                }
             }
         }
     }

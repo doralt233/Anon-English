@@ -88,7 +88,15 @@ class WritingTest {
     }
 
     @Test fun latestAiPresetsAndConfigSanitization() {
-        assertEquals(8, aiProviderPresets.size)
+        val providers = aiProviderPresets.map { it.id }
+        assertEquals(providers.size, providers.distinct().size)
+        assertEquals(
+            setOf("openai", "gemini", "claude", "deepseek", "qwen", "zhipu", "kimi", "siliconflow", "openrouter"),
+            providers.toSet()
+        )
+        val router = aiProviderPresets.single { it.id == "openrouter" }
+        assertEquals("https://openrouter.ai/api/v1/", router.defaultBaseUrl)
+        assertEquals("免费", router.models.single { it.id == "openrouter/free" }.badge)
         val ids = allLatestAiModels.map { it.id }
         assertEquals(ids.size, ids.distinct().size)
         assertTrue(aiProviderPresets.all { it.defaultBaseUrl.startsWith("https://") && it.models.isNotEmpty() })

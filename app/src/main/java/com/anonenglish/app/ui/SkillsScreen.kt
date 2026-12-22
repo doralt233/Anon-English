@@ -29,6 +29,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.anonenglish.app.data.SkillDrafts
+import com.anonenglish.app.data.remote.ChatWritingApi
+import com.anonenglish.app.data.remote.WritingFailure
+import com.anonenglish.app.viewmodel.buildObjectiveExplainContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import com.anonenglish.app.data.glossary
 import com.anonenglish.app.data.lessons
 import com.anonenglish.app.data.local.WordStatus
@@ -158,6 +164,8 @@ internal fun Segment(labels: List<String>, selected: Int, select: (Int) -> Unit)
 
 @Composable
 fun SkillsScreen(
+    aiConfig: AiConfig,
+    openAiSettings: () -> Unit,
     state: StudyState,
     accent: Accent = Accent.US,
     busy: Boolean,
@@ -177,8 +185,9 @@ fun SkillsScreen(
     onMarkLessonDone: (Int) -> Unit = {}
 ) {
     var mode by rememberSaveable { mutableIntStateOf(0) } // 0: 真题阅读精读, 1: 真题听力精听, 2: 入门示例
-    val papers by produceState<List<ExamPaper>?>(initialValue = null, key1 = state.level) {
-        value = withContext(Dispatchers.IO) { runCatching { loadExamPapers(state.level) }.getOrDefault(emptyList()) }
+    var papers by remember(state.level) { mutableStateOf<List<ExamPaper>?>(null) }
+    LaunchedEffect(state.level) {
+        papers = withContext(Dispatchers.IO) { runCatching { loadExamPapers(state.level) }.getOrDefault(emptyList()) }
     }
     val allPassages = remember(papers) {
         papers.orEmpty().flatMap { paper ->
@@ -236,6 +245,7 @@ fun SkillsScreen(
         val body = Modifier.widthIn(max = 640.dp).fillMaxWidth().weight(1f)
         when (mode) {
             0 -> RealReadingSkillTab(
+                aiConfig = aiConfig, openAiSettings = openAiSettings,
                 modifier = body,
                 state = state,
                 accent = accent,
@@ -250,6 +260,7 @@ fun SkillsScreen(
                 onMarkReadingDone = onMarkReadingDone
             )
             1 -> RealListeningSkillTab(
+                aiConfig = aiConfig, openAiSettings = openAiSettings,
                 modifier = body,
                 state = state,
                 listeningPapers = listeningPapers,
@@ -276,6 +287,8 @@ fun SkillsScreen(
 
 @Composable
 private fun RealReadingSkillTab(
+    aiConfig: AiConfig,
+    openAiSettings: () -> Unit,
     modifier: Modifier,
     state: StudyState,
     accent: Accent,
@@ -304,17 +317,26 @@ private fun RealReadingSkillTab(
         val targetId = state.dailyReadingPaper?.id
         passages.indexOfFirst { it.paper.id == targetId }.takeIf { it >= 0 } ?: 0
     }
+    val appContext = LocalContext.current.applicationContext
+    val drafts = remember(state.level) {
+        SkillDrafts(appContext.getSharedPreferences("skill_drafts", 0), state.level.name, "reading")
+    }
     var selectedIdx by rememberSaveable(state.level.name, state.today.toEpochDay(), defaultIndex) {
-        mutableIntStateOf(defaultIndex)
+        mutableIntStateOf(drafts.resumeIndex(passages.map { it.key }, defaultIndex))
     }
     val safeIdx = selectedIdx.coerceIn(0, passages.lastIndex)
     val entry = passages[safeIdx]
     val listState = rememberLazyListState()
     var showPicker by remember { mutableStateOf(false) }
     var showPassageText by rememberSaveable(entry.key) { mutableStateOf(true) }
-    var answers by remember(entry.key) { mutableStateOf<Map<Int, String>>(emptyMap()) }
-    var submitted by remember(entry.key) { mutableStateOf(false) }
-    var countedAsDone by remember(entry.key) { mutableStateOf(false) }
+    var answers by rememberSaveable(entry.key) { mutableStateOf(drafts.read(entry.key, entry.passage.questions)) }
+    fun updateAnswers(next: Map<Int, String>) {
+        answers = next
+        drafts.save(entry.key, next)
+    }
+    var submitted by rememberSaveable(entry.key) { mutableStateOf(false) }
+    var countedAsDone by rememberSaveable(entry.key) { mutableStateOf(false) }
+    val explain = rememberSkillExplanation(entry.paper, entry.key, submitted, aiConfig, openAiSettings)
     var showEmptyConfirm by remember(entry.key) { mutableStateOf(false) }
     var lookup by remember(entry.key) { mutableStateOf<LookupResult?>(null) }
     LaunchedEffect(submitted) { if (submitted) listState.animateScrollToItem(0) }
@@ -379,7 +401,9 @@ private fun RealReadingSkillTab(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (paperDone) {
+                        if (!submitted && answeredCount > 0) {
+                            Text("  已存 $answeredCount", fontSize = 11.sp, color = skillCorrectInk)
+                        } else if (paperDone) {
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 "已做",
@@ -426,7 +450,7 @@ private fun RealReadingSkillTab(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = withFeedback {
-                                    answers = emptyMap()
+                                    updateAnswers(emptyMap())
                                     submitted = false
                                     countedAsDone = false
                                 },
@@ -477,11 +501,12 @@ private fun RealReadingSkillTab(
 
             items(qs, key = { "srq-${entry.key}-${it.no}" }) { q ->
                 SkillChoiceCard(
+                    explain = explain,
                     question = q,
                     selected = answers[q.no],
                     submitted = submitted,
                     tagPrefix = "skill_r",
-                    onChoose = { opt -> answers = answers + (q.no to opt) }
+                    onChoose = { opt -> updateAnswers(answers + (q.no to opt)) }
                 )
             }
 
@@ -498,6 +523,7 @@ private fun RealReadingSkillTab(
                                 if (answeredCount == 0) {
                                     showEmptyConfirm = true
                                 } else {
+                                    drafts.save(entry.key, emptyMap())
                                     submitted = true
                                     countedAsDone = true
                                     onMarkReadingDone(entry.paper.id)
@@ -565,6 +591,9 @@ private fun RealReadingSkillTab(
                                 fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
                                 color = if (current) AccentColor else MaterialTheme.colorScheme.onSurface
                             )
+                            if (drafts.hasDraft(item.key)) {
+                                Text("待续  ", color = AccentColor, fontSize = 11.sp)
+                            }
                             if (isToday) {
                                 Text(
                                     "今日",
@@ -612,6 +641,8 @@ private fun RealReadingSkillTab(
 
 @Composable
 private fun RealListeningSkillTab(
+    aiConfig: AiConfig,
+    openAiSettings: () -> Unit,
     modifier: Modifier,
     state: StudyState,
     listeningPapers: List<ExamPaper>,
@@ -635,8 +666,12 @@ private fun RealListeningSkillTab(
         val targetId = state.dailyListeningPaper?.id
         listeningPapers.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } ?: 0
     }
+    val appContext = LocalContext.current.applicationContext
+    val drafts = remember(state.level) {
+        SkillDrafts(appContext.getSharedPreferences("skill_drafts", 0), state.level.name, "listening")
+    }
     var selectedIdx by rememberSaveable(state.level.name, state.today.toEpochDay(), defaultIndex) {
-        mutableIntStateOf(defaultIndex)
+        mutableIntStateOf(drafts.resumeIndex(listeningPapers.map { it.id }, defaultIndex))
     }
     val safeIdx = selectedIdx.coerceIn(0, listeningPapers.lastIndex)
     val paper = listeningPapers[safeIdx]
@@ -652,10 +687,15 @@ private fun RealListeningSkillTab(
 
     var showPicker by remember { mutableStateOf(false) }
     var showTranscript by rememberSaveable(paper.id) { mutableStateOf(false) }
-    var answers by remember(paper.id) { mutableStateOf<Map<Int, String>>(emptyMap()) }
-    var submitted by remember(paper.id) { mutableStateOf(false) }
-    var countedAsDone by remember(paper.id) { mutableStateOf(false) }
+    var answers by rememberSaveable(paper.id) { mutableStateOf(drafts.read(paper.id, paper.listening.allQuestions)) }
+    fun updateAnswers(next: Map<Int, String>) {
+        answers = next
+        drafts.save(paper.id, next)
+    }
+    var submitted by rememberSaveable(paper.id) { mutableStateOf(false) }
+    var countedAsDone by rememberSaveable(paper.id) { mutableStateOf(false) }
     var onlyWrong by remember(paper.id) { mutableStateOf(false) }
+    val explain = rememberSkillExplanation(paper, paper.id, submitted, aiConfig, openAiSettings)
     var showEmptyConfirm by remember(paper.id) { mutableStateOf(false) }
 
     val allQs = paper.listening.allQuestions
@@ -721,7 +761,9 @@ private fun RealListeningSkillTab(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (paperDone) {
+                        if (!submitted && answeredCount > 0) {
+                            Text("  已存 $answeredCount", fontSize = 11.sp, color = skillCorrectInk)
+                        } else if (paperDone) {
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 "已做",
@@ -853,7 +895,7 @@ private fun RealListeningSkillTab(
                             )
                             OutlinedButton(
                                 onClick = withFeedback {
-                                    answers = emptyMap()
+                                    updateAnswers(emptyMap())
                                     submitted = false
                                     countedAsDone = false
                                     onlyWrong = false
@@ -901,11 +943,12 @@ private fun RealListeningSkillTab(
                     }
                     items(visibleQs, key = { "slq-${paper.id}-${it.no}" }) { q ->
                         SkillChoiceCard(
+                            explain = explain,
                             question = q,
                             selected = answers[q.no],
                             submitted = submitted,
                             tagPrefix = "skill_l",
-                            onChoose = { opt -> answers = answers + (q.no to opt) }
+                            onChoose = { opt -> updateAnswers(answers + (q.no to opt)) }
                         )
                     }
                 }
@@ -924,6 +967,7 @@ private fun RealListeningSkillTab(
                                 if (answeredCount == 0) {
                                     showEmptyConfirm = true
                                 } else {
+                                    drafts.save(paper.id, emptyMap())
                                     submitted = true
                                     countedAsDone = true
                                     onMarkListeningDone(paper.id)
@@ -990,6 +1034,9 @@ private fun RealListeningSkillTab(
                                 fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
                                 color = if (current) AccentColor else MaterialTheme.colorScheme.onSurface
                             )
+                            if (drafts.hasDraft(item.id)) {
+                                Text("待续  ", color = AccentColor, fontSize = 11.sp)
+                            }
                             if (isToday) {
                                 Text(
                                     "今日",
@@ -1020,6 +1067,7 @@ private fun RealListeningSkillTab(
 
 @Composable
 private fun SkillChoiceCard(
+    explain: SkillExplanation,
     question: ChoiceQuestion,
     selected: String?,
     submitted: Boolean,
@@ -1092,6 +1140,22 @@ private fun SkillChoiceCard(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
+            val result = explain.results[question.no]
+            TextButton(
+                onClick = withFeedback { explain.request(question.no, selected) },
+                enabled = result?.loading != true,
+                modifier = Modifier.testTag("skillExplain_${question.no}")
+            ) {
+                Text(when {
+                    !explain.ready -> "配置 AI 一键解析"
+                    result?.loading == true -> "正在解析…"
+                    result?.error != null -> "重新尝试解析"
+                    result?.text != null -> "重新解析"
+                    else -> "AI 一键解析"
+                })
+            }
+            result?.error?.let { Text(it, color = skillWrongInk, fontSize = 13.sp) }
+            result?.text?.let { AiFormattedContent(it, compact = true) }
             if (question.explanation.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -1365,6 +1429,40 @@ private fun SkillWordSheet(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
             ) {
                 Text(if (saved) "已加入${level}生词本" else "加入生词本")
+            }
+        }
+    }
+}
+
+private data class ExplanationResult(val loading: Boolean = false, val text: String? = null, val error: String? = null)
+private class SkillExplanation(
+    val ready: Boolean,
+    val results: Map<Int, ExplanationResult>,
+    val request: (Int, String?) -> Unit
+)
+
+// Own requests above LazyColumn so scrolling does not cancel or duplicate a paid call.
+@Composable
+private fun rememberSkillExplanation(
+    paper: ExamPaper, id: String, submitted: Boolean, config: AiConfig, settings: () -> Unit
+): SkillExplanation = key(id, submitted, config) {
+    val scope = rememberCoroutineScope()
+    val results = remember { mutableStateMapOf<Int, ExplanationResult>() }
+    val clean = remember { config.sanitized() }
+    SkillExplanation(clean.isOnlineReady, results) { no, selected ->
+        if (!clean.isOnlineReady) settings()
+        else if (submitted && results[no]?.loading != true) {
+            results[no] = ExplanationResult(loading = true)
+            scope.launch {
+                results[no] = try {
+                    val context = requireNotNull(buildObjectiveExplainContext(paper, no, selected, clean))
+                    val reply = ChatWritingApi.from(clean).explainQuestion(context, clean.customExplainInstruction)
+                    ExplanationResult(text = reply)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ExplanationResult(error = (e as? WritingFailure)?.messageForUser ?: "解析失败，请检查网络或模型设置后重试。")
+                }
             }
         }
     }

@@ -386,6 +386,8 @@ class StudyFlowTest {
     }
 
     private fun await(text: String, partial: Boolean = false): SemanticsNodeInteraction {
+        // Let pending navigation and layout work settle before reading the semantics tree.
+        ui.waitForIdle()
         ui.waitUntil(timeoutMillis = 15_000) {
             ui.onAllNodesWithText(text, substring = partial).fetchSemanticsNodes().isNotEmpty()
         }
@@ -463,10 +465,17 @@ class StudyFlowTest {
         await("继续作答").performClick()
         ui.onNodeWithTag("skillReadingList").performScrollToNode(hasTestTag("skill_r_46_A"))
         ui.onNodeWithTag("skill_r_46_A").performClick()
+        await("已存 1", true)
+        await("听力精听").performClick()
+        await("原声")
+        await("阅读精读").performClick()
+        await("已存 1", true)
         ui.onNodeWithTag("skillReadingList").performScrollToNode(hasTestTag("skillReadingSubmit"))
         ui.onNodeWithTag("skillReadingSubmit").performClick()
         ui.onNodeWithTag("skillReadingList").performScrollToIndex(0)
         await("本篇核对完成 · 已记入已完成").assertIsDisplayed()
+        ui.onNodeWithTag("skillReadingList").performScrollToNode(hasTestTag("skillExplain_46"))
+        ui.onNodeWithTag("skillExplain_46").assertExists()
         ui.onNodeWithTag("skillReadingNext").performClick()
         await("2/20", true).assertIsDisplayed()
         await("听力精听").performClick()
