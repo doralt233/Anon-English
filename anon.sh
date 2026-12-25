@@ -7,7 +7,7 @@ case "$mode" in
   quick) echo '快速修改模式，无构建、测试或发布操作。'; exit 0 ;;
   test) tasks=(:app:testDebugUnitTest); variant= ;;
   daily) tasks=(:app:assembleDebug); variant=debug ;;
-  release) tasks=(--max-workers=1 --continue :app:testDebugUnitTest :app:assembleDevice :app:lintDebug); variant=device ;;
+  release) tasks=(--max-workers=2 --continue :app:testDebugUnitTest :app:lintDebug :app:assembleDevice); variant=device ;;
   *) echo "用法: bash anon.sh quick | test [测试过滤表达式] | daily [测试过滤表达式] | release" >&2; exit 2 ;;
 esac
 if (( $# > 2 )) || [[ $mode == release && $# -gt 1 ]]; then exit 2; fi
@@ -52,7 +52,7 @@ fi
 if [[ -n ${ANON_INIT:-} ]]; then args+=(-I "$ANON_INIT"); fi
 if [[ ${ANON_OFFLINE:-0} == 1 && ${ANON_ONLINE:-0} != 1 ]]; then args+=(--offline); fi
 if [[ ${ANON_SCREENSHOTS:-0} == 1 ]]; then args+=(-Panon.screenshots=true); fi
-if [[ ( $mode == daily || $mode == test ) && $# -lt 2 ]]; then args+=(--configuration-cache); fi
+if [[ ( $mode == daily || $mode == test || $mode == release ) && $# -lt 2 ]]; then args+=(--configuration-cache); fi
 if [[ $mode == release ]]; then
   [[ ! -f writing.properties ]] || { echo '请将本地 writing.properties 移出正式构建，避免嵌入个人密钥'; exit 1; }
   # Stop idle daily Gradle/Kotlin daemons before release builds to free ~2 GB RAM on WSL2.

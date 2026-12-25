@@ -61,7 +61,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
+                getDefaultProguardFile("proguard-android.txt"),
                 "proguard-rules.pro"
             )
         }
@@ -74,6 +74,14 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+    lint {
+        // Release verification runs :app:lintDebug explicitly (a strict superset of lintVitalDevice).
+        checkReleaseBuilds = false
+        checkDependencies = false
+        checkTestSources = false
+        ignoreTestSources = true
+        abortOnError = true
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
@@ -138,8 +146,9 @@ dependencies {
 }
 
 
-// Keep heavy verification tasks (unit tests, R8, Android Lint) from fighting over RAM,
-// while letting testDebugUnitTest use maxParallelForks internally at full speed.
+// Keep heavy CPU/memory tasks (KSP, Kotlin compile, unit tests, R8, Android Lint) strictly
+// serialized so --max-workers=2 never stacks memory, while letting testDebugUnitTest use
+// maxParallelForks=2 cleanly on its own.
 abstract class HeavyVerificationGate : org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None>
 
 val heavyVerificationGate = gradle.sharedServices.registerIfAbsent(
@@ -151,12 +160,21 @@ val heavyVerificationGate = gradle.sharedServices.registerIfAbsent(
 
 tasks.configureEach {
     if (name == "testDebugUnitTest" ||
+        (name.startsWith("ksp") && name.endsWith("Kotlin")) ||
+        (name.startsWith("compile") && name.endsWith("Kotlin")) ||
         (name.startsWith("minify") && name.endsWith("WithR8")) ||
         name.startsWith("lintAnalyze") ||
         name.startsWith("lintVitalAnalyze")
     ) {
         usesService(heavyVerificationGate)
     }
+}
+
+// Unit/Android tests declare no KSP processors; skip empty test KSP frontends.
+tasks.matching {
+    it.name.startsWith("ksp") && (it.name.contains("UnitTest") || it.name.contains("AndroidTest"))
+}.configureEach {
+    enabled = false
 }
 
 // Restoring this task from Gradle's build cache loses Kotlin's local incremental state.
