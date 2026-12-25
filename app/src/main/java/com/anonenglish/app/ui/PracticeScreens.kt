@@ -67,7 +67,7 @@ fun ProfileScreen(
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        item {
+        item(key = "profile-header", contentType = "header") {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -161,7 +161,7 @@ fun ProfileScreen(
             }
         }
 
-        item {
+        item(key = "notebook-header", contentType = "sectionHeader") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -210,7 +210,7 @@ fun ProfileScreen(
         }
 
         if (filteredMistakes.isEmpty()) {
-            item {
+            item(key = "notebook-empty", contentType = "empty") {
                 Panel {
                     Text(
                         if (state.mistakes.isEmpty()) "精读收藏的词、写作词组、批量导入和没记住的单词都会出现在这里。"
@@ -221,7 +221,7 @@ fun ProfileScreen(
             }
         }
 
-        items(filteredMistakes, key = { it.word.id }) { item ->
+        items(filteredMistakes, key = { it.word.id }, contentType = { "word" }) { item ->
             val tags = groupsByWord[item.word.id].orEmpty()
             ReviewRow(
                 word = item.word,

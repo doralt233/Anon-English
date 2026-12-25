@@ -5,11 +5,12 @@
 |场景|命令|产物|
 |---|---|---|
 |快速修改|直接改源码，或 `bash anon.sh quick`|不生成 APK|
+|纯单元测试|`bash anon.sh test` 或 `bash anon.sh test '*StudyPlanTest'`|不生成 APK（跳过打包签名）|
 |日常调试|`bash anon.sh daily`|build/anon/daily/Anon-English-daily.apk|
 |调试并跑指定测试|示例为 `bash anon.sh daily '*StudyPlanTest'`|同上|
 |正式发布前检查|`bash anon.sh release`|build/anon/release/Anon-English-release.apk|
 
-发布模式使用单个 Gradle 工作槽，避免大型检查同时抢占内存。发布命令运行全量 Debug 单元测试、Android Lint 和 assembleDevice，检查 APK 签名、对齐、包名与资源一致性。不会自动改版本、推送或发布。只有命令成功后才能使用对应产物。正式发布前检查 Git 状态，按版本命名唯一 APK 并验证覆盖升级。现有 device 沿用本机调试签名，不能在新机器上随意重签后替代旧签名。
+单元测试默认开启最多 2 个轻量并行进程（可用 `-PanonTestForks=N` 覆盖）并限制 GC 与 JIT 线程数，Robolectric UI 测试默认跳过 PNG 截图以提速；需要输出视觉审查截图时，使用 `ANON_SCREENSHOTS=1 bash anon.sh test`（或传入 `-Panon.screenshots=true`）。脚本在 WSL 下自动以较低的 CPU/IO 优先级运行 Gradle，减少对前台桌面流畅度的影响；发布模式启动前会自动停止空闲的日常守护进程释放内存，并使用单个 Gradle 工作槽顺序运行单测、R8 与 Android Lint，避免高内存任务叠加争抢。发布命令运行全量 Debug 单元测试、Android Lint 和 assembleDevice，检查 APK 签名、对齐、包名与资源一致性。不会自动改版本、推送或发布。只有命令成功后才能使用对应产物。正式发布前检查 Git 状态，按版本命名唯一 APK 并验证覆盖升级。现有 device 沿用本机调试签名，不能在新机器上随意重签后替代旧签名。
 
 ## 缓存和本机配置
 

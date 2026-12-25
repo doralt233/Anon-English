@@ -109,7 +109,7 @@ private fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = CardSurface,
-        shadowElevation = if (LocalDark.current) 0.dp else 1.dp,
+        shadowElevation = 0.dp,
         border = BorderStroke(1.dp, Line),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -1100,7 +1100,7 @@ fun ListeningCacheSettingsScreen(
                         onRequestClearAll = { confirmClearAll = true }
                     )
                 }
-                item(key = "tabs") {
+                item(key = "tabs", contentType = "tabs") {
                     Segment(
                         labels = listOf("四级 (${cet4Tracks.size}套)", "六级 (${cet6Tracks.size}套)"),
                         selected = tab,
@@ -1108,13 +1108,13 @@ fun ListeningCacheSettingsScreen(
                     )
                 }
                 if (visibleTracks.isEmpty()) {
-                    item(key = "empty") {
+                    item(key = "empty", contentType = "empty") {
                         Panel {
                             Text("暂未读取到该级别的真题听力目录。", color = Muted)
                         }
                     }
                 } else {
-                    itemsIndexed(visibleTracks, key = { _, t -> t.url }) { index, track ->
+                    itemsIndexed(visibleTracks, key = { _, t -> t.url }, contentType = { _, _ -> "track" }) { index, track ->
                         ListeningTrackCacheRow(
                             track = track,
                             index = index,

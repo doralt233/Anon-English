@@ -51,7 +51,7 @@ fun ReadingScene(modifier: Modifier, compact: Boolean) {
         BitmapPainter((app as? com.anonenglish.app.AnonApplication)?.portrait ?:
             android.graphics.BitmapFactory.decodeResource(app.resources, R.drawable.reading_portrait).asImageBitmap())
     }
-    BoxWithConstraints(modifier.graphicsLayer()) {
+    BoxWithConstraints(modifier) {
         // Keep the face in the right-hand third at compact widths and large font scales.
         val shift = (maxHeight * .60f - maxWidth * .28f).coerceAtLeast(0.dp)
         Box(Modifier.matchParentSize().drawWithCache {

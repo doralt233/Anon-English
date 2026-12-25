@@ -10,12 +10,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anonenglish.app.data.*
 import com.anonenglish.app.model.*
 import com.anonenglish.app.ui.components.*
 import com.anonenglish.app.ui.theme.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+@Composable
+fun TranscriptPanel(paper: ExamPaper, audioPlayer: ExamAudioPlayer, play: (Float) -> Unit) {
+    val audio by audioPlayer.state.collectAsStateWithLifecycle()
+    TranscriptPanel(paper, audio, play)
+}
 
 @Composable
 fun TranscriptPanel(paper: ExamPaper, audio: ExamAudioState, play: (Float) -> Unit) {
@@ -75,7 +82,7 @@ fun TranscriptPanel(paper: ExamPaper, audio: ExamAudioState, play: (Float) -> Un
     if (showList) AlertDialog(onDismissRequest = { showList = false }, title = { Text("选择一句") },
         text = {
             LazyColumn(Modifier.heightIn(max = 410.dp), state = androidx.compose.foundation.lazy.rememberLazyListState(index)) {
-                itemsIndexed(clips) { i, clip ->
+                itemsIndexed(clips, key = { i, _ -> i }, contentType = { _, _ -> "clip" }) { i, clip ->
                     TextButton(onClick = { showList = false; seek(i) }) {
                         Text("${formatDuration(clip.time/1000)}   " + if (mode == 0) "第 ${i+1} 句" else clip.en,
                             color = if (i == index) AccentColor else MaterialTheme.colorScheme.onSurface)

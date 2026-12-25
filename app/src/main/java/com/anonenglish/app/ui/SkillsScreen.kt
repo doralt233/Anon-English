@@ -511,7 +511,7 @@ private fun RealReadingSkillTab(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (submitted) {
-                item(key = "score-${entry.key}") {
+                item(key = "score-${entry.key}", contentType = "score") {
                     val wrongAnswered = qs.count { !answers[it.no].isNullOrBlank() && !answers[it.no].equals(it.answer, ignoreCase = true) }
                     Panel {
                         Text(
@@ -561,7 +561,7 @@ private fun RealReadingSkillTab(
                 }
             }
 
-            item(key = "passage-${entry.key}") {
+            item(key = "passage-header-${entry.key}", contentType = "passageHeader") {
                 Panel {
                     Row(
                         Modifier.fillMaxWidth().clickable(onClick = withFeedback { showPassageText = !showPassageText }),
@@ -579,23 +579,32 @@ private fun RealReadingSkillTab(
                         }
                         Text(if (showPassageText) "收起原文" else "展开原文", color = AccentColor, fontSize = 12.5.sp)
                     }
-                    AnimatedVisibility(showPassageText) {
-                        Column(
-                            Modifier.padding(top = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            paragraphs.forEach { para ->
-                                val line = LessonLine(para, "")
-                                LinkedSentence(line, heading = false) { clickedWord, clickedLine ->
-                                    lookup = lookupWordInStudyPool(clickedWord, clickedLine, state.words, accent)
-                                }
+                }
+            }
+
+            if (showPassageText) {
+                itemsIndexed(
+                    paragraphs,
+                    key = { idx, _ -> "para-${entry.key}-$idx" },
+                    contentType = { _, _ -> "para" }
+                ) { _, para ->
+                    val line = remember(para) { LessonLine(para, "") }
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = CardSurface,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                            LinkedSentence(line, heading = false) { clickedWord, clickedLine ->
+                                lookup = lookupWordInStudyPool(clickedWord, clickedLine, state.words, accent)
                             }
                         }
                     }
                 }
             }
 
-            items(qs, key = { "srq-${entry.key}-${it.no}" }) { q ->
+            items(qs, key = { "srq-${entry.key}-${it.no}" }, contentType = { "question" }) { q ->
                 SkillChoiceCard(
                     explain = explain,
                     question = q,
@@ -606,7 +615,7 @@ private fun RealReadingSkillTab(
                 )
             }
 
-            item(key = "submit-${entry.key}") {
+            item(key = "submit-${entry.key}", contentType = "submit") {
                 if (!submitted) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -779,7 +788,6 @@ private fun RealListeningSkillTab(
     LaunchedEffect(paper.listening.audioUrl) {
         audioPlayer.refreshCacheStatus(paper.listening.audioUrl)
     }
-    val audioState by audioPlayer.state.collectAsStateWithLifecycle()
     DisposableEffect(audioPlayer) {
         onDispose { audioPlayer.release() }
     }
@@ -808,7 +816,6 @@ private fun RealListeningSkillTab(
         if (submitted) scoreExam(paper, ExamMode.LISTENING, answers) else null
     }
     val paperDone = paper.id in state.completedListeningIds
-    val rates = listOf(0.75f, 1f, 1.25f)
     val url = paper.listening.audioUrl
 
     Column(modifier) {
@@ -886,87 +893,13 @@ private fun RealListeningSkillTab(
             }
         }
 
-        // Sticky Real Audio Player Card with 3-tier Denoise
-        Surface(
-            color = CardSurface,
-            shadowElevation = if (LocalDark.current) 0.dp else 0.75.dp,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-            shape = RoundedCornerShape(AppTokens.CardRadius),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-        ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    FilledIconButton(
-                        onClick = withFeedback { audioPlayer.playOrToggle(url) },
-                        modifier = Modifier.size(42.dp)
-                    ) {
-                        if (audioState.status == AudioStatus.PREPARING) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                        } else {
-                            Icon(
-                                if (audioState.status == AudioStatus.PLAYING) Glyphs.Stop else Glyphs.Play,
-                                if (audioState.status == AudioStatus.PLAYING) "暂停听力" else "播放真题听力",
-                                Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            when (audioState.status) {
-                                AudioStatus.PREPARING -> "缓冲中 · 点击暂停"
-                                AudioStatus.PLAYING -> "真题原声播放中"
-                                AudioStatus.PAUSED -> "已暂停 · 点击继续"
-                                AudioStatus.ERROR -> "音频加载失败"
-                                AudioStatus.IDLE -> "播放${paper.shortPeriod}真题听力"
-                            },
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val posText = formatDuration(audioState.positionMs / 1000)
-                        val durText = if (audioState.durationMs > 0) formatDuration(audioState.durationMs / 1000) else "--:--"
-                        val cacheLabel = if (audioState.isOfflineCached) "已离线缓存" else "在线原声"
-                        Text("$posText / $durText · 共 ${allQs.size} 题 · $cacheLabel", color = Muted, fontSize = 11.5.sp)
-                    }
-                    Box {
-                        var expanded by remember { mutableStateOf(false) }
-                        TextButton(onClick = withFeedback { expanded = true }) {
-                            Text("${audioState.rate}× ▾", maxLines = 1)
-                        }
-                        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                            rates.forEach { rate ->
-                                DropdownMenuItem(
-                                    text = { Text("$rate×") },
-                                    onClick = withFeedback {
-                                        audioPlayer.setRate(rate)
-                                        expanded = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-                NoiseSelector(audioState.noise, audioPlayer::setNoise)
-                if (audioState.durationMs > 0) {
-                    var dragging by remember { mutableStateOf<Float?>(null) }
-                    Slider(
-                        value = dragging ?: audioState.positionMs.toFloat().coerceIn(0f, audioState.durationMs.toFloat()),
-                        onValueChange = { dragging = it },
-                        onValueChangeFinished = {
-                            dragging?.let { audioPlayer.seekTo(it.toInt()) }
-                            dragging = null
-                        },
-                        valueRange = 0f..audioState.durationMs.toFloat(),
-                        modifier = Modifier.fillMaxWidth().height(26.dp)
-                    )
-                }
-                if (audioState.error != null) {
-                    Text(audioState.error.orEmpty(), color = skillWrongInk, fontSize = 12.sp)
-                }
-            }
-        }
+        // Isolated sticky audio player card so 400ms progress updates do not recompose the 25 questions below.
+        SkillListeningAudioCard(
+            audioPlayer = audioPlayer,
+            url = url,
+            paperPeriod = paper.shortPeriod,
+            questionCount = allQs.size
+        )
 
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().testTag("skillListeningList"),
@@ -975,7 +908,7 @@ private fun RealListeningSkillTab(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (submitted && result != null) {
-                item(key = "lscore-${paper.id}") {
+                item(key = "lscore-${paper.id}", contentType = "score") {
                     val wrongAnswered = allQs.count { !answers[it.no].isNullOrBlank() && !answers[it.no].equals(it.answer, ignoreCase = true) }
                     Panel {
                         Text(
@@ -1025,7 +958,7 @@ private fun RealListeningSkillTab(
                 }
             }
 
-            item(key = "transcript-toggle-${paper.id}") {
+            item(key = "transcript-toggle-${paper.id}", contentType = "transcriptToggle") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
@@ -1038,7 +971,7 @@ private fun RealListeningSkillTab(
                         ) { Text("计时模考模式", fontSize = 12.5.sp) }
                     }
                     AnimatedVisibility(showTranscript) {
-                        TranscriptPanel(paper, audioState) { sec -> audioPlayer.playFrom(url, sec) }
+                        TranscriptPanel(paper, audioPlayer) { sec -> audioPlayer.playFrom(url, sec) }
                     }
                 }
             }
@@ -1048,7 +981,7 @@ private fun RealListeningSkillTab(
                     grp.questions.filter { answers[it.no] != it.answer }
                 } else grp.questions
                 if (visibleQs.isNotEmpty()) {
-                    item(key = "slgrp-${paper.id}-${grp.title}-${grp.startSec}") {
+                    item(key = "slgrp-${paper.id}-${grp.title}-${grp.startSec}", contentType = "groupHeader") {
                         Row(
                             Modifier.fillMaxWidth().padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1060,7 +993,7 @@ private fun RealListeningSkillTab(
                             }
                         }
                     }
-                    items(visibleQs, key = { "slq-${paper.id}-${it.no}" }) { q ->
+                    items(visibleQs, key = { "slq-${paper.id}-${it.no}" }, contentType = { "question" }) { q ->
                         SkillChoiceCard(
                             explain = explain,
                             question = q,
@@ -1073,7 +1006,7 @@ private fun RealListeningSkillTab(
                 }
             }
 
-            item(key = "lsubmit-${paper.id}") {
+            item(key = "lsubmit-${paper.id}", contentType = "submit") {
                 if (!submitted) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -1442,9 +1375,102 @@ private fun StarterLessonsTab(
 }
 
 @Composable
+private fun SkillListeningAudioCard(
+    audioPlayer: ExamAudioPlayer,
+    url: String,
+    paperPeriod: String,
+    questionCount: Int
+) {
+    val audioState by audioPlayer.state.collectAsStateWithLifecycle()
+    val rates = remember { listOf(0.75f, 1f, 1.25f) }
+    Surface(
+        color = CardSurface,
+        shadowElevation = 0.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+        shape = RoundedCornerShape(AppTokens.CardRadius),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FilledIconButton(
+                    onClick = withFeedback { audioPlayer.playOrToggle(url) },
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    if (audioState.status == AudioStatus.PREPARING) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Icon(
+                            if (audioState.status == AudioStatus.PLAYING) Glyphs.Stop else Glyphs.Play,
+                            if (audioState.status == AudioStatus.PLAYING) "暂停听力" else "播放真题听力",
+                            Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when (audioState.status) {
+                            AudioStatus.PREPARING -> "缓冲中 · 点击暂停"
+                            AudioStatus.PLAYING -> "真题原声播放中"
+                            AudioStatus.PAUSED -> "已暂停 · 点击继续"
+                            AudioStatus.ERROR -> "音频加载失败"
+                            AudioStatus.IDLE -> "播放${paperPeriod}真题听力"
+                        },
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val posText = formatDuration(audioState.positionMs / 1000)
+                    val durText = if (audioState.durationMs > 0) formatDuration(audioState.durationMs / 1000) else "--:--"
+                    val cacheLabel = if (audioState.isOfflineCached) "已离线缓存" else "在线原声"
+                    Text("$posText / $durText · 共 $questionCount 题 · $cacheLabel", color = Muted, fontSize = 11.5.sp)
+                }
+                Box {
+                    var expanded by remember { mutableStateOf(false) }
+                    TextButton(onClick = withFeedback { expanded = true }) {
+                        Text("${audioState.rate}× ▾", maxLines = 1)
+                    }
+                    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                        rates.forEach { rate ->
+                            DropdownMenuItem(
+                                text = { Text("$rate×") },
+                                onClick = withFeedback {
+                                    audioPlayer.setRate(rate)
+                                    expanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            NoiseSelector(audioState.noise, audioPlayer::setNoise)
+            if (audioState.durationMs > 0) {
+                var dragging by remember { mutableStateOf<Float?>(null) }
+                Slider(
+                    value = dragging ?: audioState.positionMs.toFloat().coerceIn(0f, audioState.durationMs.toFloat()),
+                    onValueChange = { dragging = it },
+                    onValueChangeFinished = {
+                        dragging?.let { audioPlayer.seekTo(it.toInt()) }
+                        dragging = null
+                    },
+                    valueRange = 0f..audioState.durationMs.toFloat(),
+                    modifier = Modifier.fillMaxWidth().height(26.dp)
+                )
+            }
+            if (audioState.error != null) {
+                Text(audioState.error.orEmpty(), color = skillWrongInk, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
 private fun LinkedSentence(line: LessonLine, heading: Boolean, open: (String, LessonLine) -> Unit) {
     val color = SoftAccent
-    val links = remember(line, color, open) {
+    val currentOpen by rememberUpdatedState(open)
+    val currentLine by rememberUpdatedState(line)
+    val links = remember(line.en, color) {
         buildAnnotatedString {
             var offset = 0
             englishWord.findAll(line.en).forEach { match ->
@@ -1453,7 +1479,7 @@ private fun LinkedSentence(line: LessonLine, heading: Boolean, open: (String, Le
                     LinkAnnotation.Clickable(
                         match.value,
                         styles = TextLinkStyles(pressedStyle = SpanStyle(background = color)),
-                        linkInteractionListener = { open(match.value, line) }
+                        linkInteractionListener = { currentOpen(match.value, currentLine) }
                     )
                 ) { append(match.value) }
                 offset = match.range.last + 1

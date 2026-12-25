@@ -94,8 +94,11 @@ fun TodayScreen(
             }
         }
         // Match the original card until the reader explicitly chooses a typeface.
-        val cardStyle = if (LocalCustomCountdownFace.current) LocalTextStyle.current
-            else LocalTextStyle.current.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Default)
+        val customFace = LocalCustomCountdownFace.current
+        val baseStyle = LocalTextStyle.current
+        val cardStyle = remember(customFace, baseStyle) {
+            if (customFace) baseStyle else baseStyle.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Default)
+        }
         ProvideTextStyle(cardStyle) { Countdown(state) { picking = true } }
         DailyPlan(state, start, editGoal = { editingGoal = true })
         ExamShortcutCard(state, openExam, openDailyReading, openDailyListening)
@@ -175,15 +178,12 @@ private fun LevelSelector(level: Level, select: (Level) -> Unit) {
 private fun Countdown(state: StudyState, edit: () -> Unit) {
     val days = daysLeft(state.today, state.target)
     val foreground = MaterialTheme.colorScheme.onPrimaryContainer
-    val interaction = remember { MutableInteractionSource() }
+    val shape = remember { RoundedCornerShape(AppTokens.CardRadius) }
     BoxWithConstraints(
         Modifier.fillMaxWidth()
-            .pressScale(interaction, 0.985f)
-            .clip(RoundedCornerShape(AppTokens.CardRadius))
-            .border(1.dp, if (LocalDark.current) Line else Color.White.copy(alpha = .76f), RoundedCornerShape(AppTokens.CardRadius))
+            .clip(shape)
+            .border(1.dp, if (LocalDark.current) Line else Color.White.copy(alpha = .76f), shape)
             .clickable(
-                interactionSource = interaction,
-                indication = ripple(),
                 role = Role.Button,
                 onClickLabel = "修改目标日",
                 onClick = withFeedback(edit)

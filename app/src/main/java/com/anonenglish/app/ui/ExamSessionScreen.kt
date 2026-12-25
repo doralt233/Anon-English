@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -50,6 +51,8 @@ import com.anonenglish.app.viewmodel.ExamSessionState
 import com.anonenglish.app.viewmodel.ExamTab
 import com.anonenglish.app.viewmodel.ExamViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private val examCorrectInk: Color @Composable get() = SuccessInk
@@ -74,16 +77,25 @@ fun ExamSessionScreen(
 ) {
     val vmKey = if (history != null) "exam-rev-${history.id}" else "exam-${paper.id}-${mode.name}"
     val vm: ExamViewModel = viewModel(key = vmKey) { ExamViewModel(paper, mode, history, draft) }
-    val state by vm.state.collectAsStateWithLifecycle()
+    // Isolate per-second countdown ticks from the main exam body so scrolling never recomposes at 1Hz.
+    val state by vm.contentState.collectAsStateWithLifecycle()
 
     val library = LocalLibrary.current
-    // Save after edits and every ten seconds. The Activity owner outlives a popped destination.
-    val dirty = state.hasAnyInput || draft != null || state.elapsedSec >= 10
-    LaunchedEffect(state.answers, state.activeTab, state.writingDraft, state.translationDraft,
-        state.elapsedSec / 10, state.submitted, dirty) {
+    val dirty = state.hasAnyInput || draft != null
+    LaunchedEffect(state.answers, state.activeTab, state.writingDraft, state.translationDraft, state.submitted, dirty) {
         if (dirty && !state.submitted) {
             delay(300)
             vm.checkpoint()?.let { library.keep(it) }
+        }
+    }
+    LaunchedEffect(vm, state.submitted) {
+        if (!state.submitted) {
+            vm.state.map { it.elapsedSec / 10 }.distinctUntilChanged().collect { bucket ->
+                val cur = vm.state.value
+                if (!cur.submitted && (cur.hasAnyInput || draft != null || bucket >= 1)) {
+                    vm.checkpoint()?.let { library.keep(it) }
+                }
+            }
         }
     }
     val shouldSave by rememberUpdatedState(dirty)
@@ -110,10 +122,10 @@ fun ExamSessionScreen(
     }
 
     val owner = LocalLifecycleOwner.current
-    val ticking = !state.submitted && !state.timerPaused && state.remainingSec > 0
+    val ticking = !state.submitted && !state.timerPaused
     LaunchedEffect(owner, ticking) {
         if (ticking) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
+            while (vm.state.value.remainingSec > 0) {
                 delay(1_000L)
                 vm.tickSecond()
             }
@@ -170,28 +182,7 @@ fun ExamSessionScreen(
                     )
                     Text(paper.title, color = Muted, fontSize = 12.sp, maxLines = 1)
                 }
-                if (!state.submitted) {
-                    Text(
-                        if (state.remainingSec == 0) "时间到" else
-                            (if (state.timerPaused) "已暂停 " else "") + formatDuration(state.remainingSec),
-                        Modifier.clip(CircleShape)
-                            .background(if (state.remainingSec <= 300) examWrongBg else SoftAccent)
-                            .clickable(enabled = state.remainingSec > 0, onClick = withFeedback {
-                                if (!state.timerPaused) audioPlayer.pause()
-                                vm.toggleTimerPause()
-                            })
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        color = if (state.remainingSec <= 300) examWrongInk else AccentColor,
-                        fontSize = 13.sp, fontWeight = FontWeight.Bold
-                    )
-                } else {
-                    Text(
-                        "复盘模式",
-                        Modifier.background(examCorrectBg, CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        color = examCorrectInk, fontSize = 13.sp, fontWeight = FontWeight.Bold
-                    )
-                }
+                ExamTimerPill(vm = vm, onPauseAudio = audioPlayer::pause)
             }
 
             // Multi-section tab bar when more than 1 section
@@ -577,6 +568,117 @@ private fun ScoreSummaryBanner(
 }
 
 @Composable
+private fun ExamTimerPill(vm: ExamViewModel, onPauseAudio: () -> Unit) {
+    val timer by vm.timerState.collectAsStateWithLifecycle()
+    val (remainingSec, timerPaused, submitted) = timer
+    if (!submitted) {
+        Text(
+            if (remainingSec == 0) "时间到" else
+                (if (timerPaused) "已暂停 " else "") + formatDuration(remainingSec),
+            Modifier.clip(CircleShape)
+                .background(if (remainingSec <= 300) examWrongBg else SoftAccent)
+                .clickable(enabled = remainingSec > 0, onClick = withFeedback {
+                    if (!timerPaused) onPauseAudio()
+                    vm.toggleTimerPause()
+                })
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            color = if (remainingSec <= 300) examWrongInk else AccentColor,
+            fontSize = 13.sp, fontWeight = FontWeight.Bold
+        )
+    } else {
+        Text(
+            "复盘模式",
+            Modifier.background(examCorrectBg, CircleShape)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            color = examCorrectInk, fontSize = 13.sp, fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun ExamListeningAudioCard(audioPlayer: ExamAudioPlayer, url: String) {
+    val audioState by audioPlayer.state.collectAsStateWithLifecycle()
+    val rates = remember { listOf(0.75f, 1f, 1.25f) }
+    Surface(
+        color = CardSurface,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, Line),
+        shape = RoundedCornerShape(AppTokens.CardRadius),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FilledIconButton(
+                    onClick = withFeedback { audioPlayer.playOrToggle(url) },
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    if (audioState.status == AudioStatus.PREPARING) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Icon(
+                            if (audioState.status == AudioStatus.PLAYING) Glyphs.Stop else Glyphs.Play,
+                            if (audioState.status == AudioStatus.PLAYING) "暂停音频" else "播放真题听力",
+                            Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when (audioState.status) {
+                            AudioStatus.PREPARING -> "缓冲中 · 点击暂停"
+                            AudioStatus.PLAYING -> "听力播放中"
+                            AudioStatus.PAUSED -> "已暂停 · 点击继续"
+                            AudioStatus.ERROR -> "音频加载失败"
+                            AudioStatus.IDLE -> "播放真题听力"
+                        },
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold
+                    )
+                    val posText = formatDuration(audioState.positionMs / 1000)
+                    val durText = if (audioState.durationMs > 0) formatDuration(audioState.durationMs / 1000) else "--:--"
+                    val cacheTag = if (audioState.isOfflineCached) " · 已离线缓存" else " · 在线原声"
+                    Text("$posText / $durText$cacheTag", color = Muted, fontSize = 12.sp)
+                }
+                Box {
+                    var expanded by remember { mutableStateOf(false) }
+                    TextButton(onClick = withFeedback { expanded = true }) {
+                        Text("${audioState.rate}× ▾", maxLines = 1)
+                    }
+                    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                        rates.forEach { rate ->
+                            DropdownMenuItem(
+                                text = { Text("$rate×") },
+                                onClick = withFeedback {
+                                    audioPlayer.setRate(rate)
+                                    expanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            NoiseSelector(audioState.noise, audioPlayer::setNoise)
+            if (audioState.durationMs > 0) {
+                var dragging by remember { mutableStateOf<Float?>(null) }
+                Slider(
+                    value = dragging ?: audioState.positionMs.toFloat().coerceIn(0f, audioState.durationMs.toFloat()),
+                    onValueChange = { dragging = it },
+                    onValueChangeFinished = {
+                        dragging?.let { audioPlayer.seekTo(it.toInt()) }
+                        dragging = null
+                    },
+                    valueRange = 0f..audioState.durationMs.toFloat(),
+                    modifier = Modifier.fillMaxWidth().height(28.dp)
+                )
+            }
+            if (audioState.error != null) {
+                Text(audioState.error.orEmpty(), color = examWrongInk, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+        }
+    }
+}
+
+@Composable
 private fun ListeningExamSection(
     state: ExamSessionState,
     aiConfig: AiConfig,
@@ -589,91 +691,12 @@ private fun ListeningExamSection(
     onRestart: () -> Unit,
     onExit: () -> Unit
 ) {
-    val audioState by audioPlayer.state.collectAsStateWithLifecycle()
-    val onToggleAudio = { audioPlayer.playOrToggle(url) }
-    val onPlayGroup = { startSec: Float -> audioPlayer.playFrom(url, startSec) }
-    val rates = listOf(0.75f, 1f, 1.25f)
+    val onPlayGroup = remember(audioPlayer, url) { { startSec: Float -> audioPlayer.playFrom(url, startSec) } }
     val listState = rememberLazyListState()
     LaunchedEffect(state.submitted) { if (state.submitted) listState.animateScrollToItem(0) }
     Column(Modifier.fillMaxSize()) {
-        // Sticky Audio Controller Card
-        Surface(
-            color = CardSurface,
-            shadowElevation = if (LocalDark.current) 0.dp else 0.75.dp,
-            border = BorderStroke(1.dp, Line),
-            shape = RoundedCornerShape(AppTokens.CardRadius),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-        ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    FilledIconButton(
-                        onClick = withFeedback(onToggleAudio),
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        if (audioState.status == AudioStatus.PREPARING) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
-                        } else {
-                            Icon(
-                                if (audioState.status == AudioStatus.PLAYING) Glyphs.Stop else Glyphs.Play,
-                                if (audioState.status == AudioStatus.PLAYING) "暂停音频" else "播放真题听力",
-                                Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            when (audioState.status) {
-                                AudioStatus.PREPARING -> "缓冲中 · 点击暂停"
-                                AudioStatus.PLAYING -> "听力播放中"
-                                AudioStatus.PAUSED -> "已暂停 · 点击继续"
-                                AudioStatus.ERROR -> "音频加载失败"
-                                AudioStatus.IDLE -> "播放真题听力"
-                            },
-                            fontSize = 14.sp, fontWeight = FontWeight.Bold
-                        )
-                        val posText = formatDuration(audioState.positionMs / 1000)
-                        val durText = if (audioState.durationMs > 0) formatDuration(audioState.durationMs / 1000) else "--:--"
-                        val cacheTag = if (audioState.isOfflineCached) " · 已离线缓存" else " · 在线原声"
-                        Text("$posText / $durText$cacheTag", color = Muted, fontSize = 12.sp)
-                    }
-                    Box {
-                        var expanded by remember { mutableStateOf(false) }
-                        TextButton(onClick = withFeedback { expanded = true }) {
-                            Text("${audioState.rate}× ▾", maxLines = 1)
-                        }
-                        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                            rates.forEach { rate ->
-                                DropdownMenuItem(
-                                    text = { Text("$rate×") },
-                                    onClick = withFeedback {
-                                        audioPlayer.setRate(rate)
-                                        expanded = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-                NoiseSelector(audioState.noise, audioPlayer::setNoise)
-                if (audioState.durationMs > 0) {
-                    var dragging by remember { mutableStateOf<Float?>(null) }
-                    Slider(
-                        value = dragging ?: audioState.positionMs.toFloat().coerceIn(0f, audioState.durationMs.toFloat()),
-                        onValueChange = { dragging = it },
-                        onValueChangeFinished = {
-                            dragging?.let { audioPlayer.seekTo(it.toInt()) }
-                            dragging = null
-                        },
-                        valueRange = 0f..audioState.durationMs.toFloat(),
-                        modifier = Modifier.fillMaxWidth().height(28.dp)
-                    )
-                }
-                if (audioState.error != null) {
-                    Text(audioState.error.orEmpty(), color = examWrongInk, fontSize = 12.sp, lineHeight = 18.sp)
-                }
-            }
-        }
+        // Isolated sticky audio controller so 400ms position updates never recompose the 25 questions.
+        ExamListeningAudioCard(audioPlayer = audioPlayer, url = url)
 
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
@@ -681,22 +704,22 @@ private fun ListeningExamSection(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (!state.submitted) item {
+            if (!state.submitted) item(key = "l-hint", contentType = "hint") {
                 Text("问题在录音中播报。点题组旁的 ▶ 从该组开始听。", color = Muted,
                     fontSize = 12.sp, lineHeight = 18.sp)
             }
             if (state.submitted) {
-                item { ScoreSummaryBanner(state, onToggleOnlyWrong, onRestart, onExit) }
+                item(key = "l-score", contentType = "score") { ScoreSummaryBanner(state, onToggleOnlyWrong, onRestart, onExit) }
             }
             if (state.submitted) {
-                item { TranscriptPanel(state.paper, audioState, onPlayGroup) }
+                item(key = "l-transcript", contentType = "transcript") { TranscriptPanel(state.paper, audioPlayer, onPlayGroup) }
             }
             state.paper.listening.groups.forEach { grp ->
                 val visibleQs = if (state.submitted && state.reviewOnlyWrong) {
                     grp.questions.filter { state.answers[it.no] != it.answer }
                 } else grp.questions
                 if (visibleQs.isNotEmpty()) {
-                    item(key = "lgrp-${grp.title}-${grp.startSec}") {
+                    item(key = "lgrp-${grp.title}-${grp.startSec}", contentType = "groupHeader") {
                         Row(
                             Modifier.fillMaxWidth().padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -708,7 +731,7 @@ private fun ListeningExamSection(
                             }
                         }
                     }
-                    items(visibleQs, key = { "lq-${it.no}" }) { q ->
+                    items(visibleQs, key = { "lq-${it.no}" }, contentType = { "question" }) { q ->
                         ChoiceQuestionCard(
                             question = q,
                             selected = state.answers[q.no],
@@ -1015,7 +1038,8 @@ private fun MatchingSection(
             Surface(
                 color = CardSurface,
                 shape = RoundedCornerShape(18.dp),
-                shadowElevation = if (LocalDark.current) 0.dp else 1.dp,
+                shadowElevation = 0.dp,
+                border = BorderStroke(1.dp, Line),
                 modifier = Modifier.fillMaxWidth().weight(0.45f).padding(horizontal = 16.dp)
             ) {
                 Column(Modifier.fillMaxSize()) {
@@ -1266,6 +1290,14 @@ private fun CarefulReadingSection(
     var passageIdx by rememberSaveable { mutableIntStateOf(0) }
     var showPassageText by rememberSaveable { mutableStateOf(true) }
     val active = passages.getOrNull(passageIdx) ?: return
+    val paragraphs = remember(active.passage) {
+        active.passage.split(Regex("\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
+    }
+    val qs = remember(active.questions, state.submitted, state.reviewOnlyWrong, state.answers) {
+        if (state.submitted && state.reviewOnlyWrong) {
+            active.questions.filter { state.answers[it.no] != it.answer }
+        } else active.questions
+    }
     val listState = rememberLazyListState()
     LaunchedEffect(state.submitted) { if (state.submitted) listState.animateScrollToItem(0) }
 
@@ -1285,9 +1317,9 @@ private fun CarefulReadingSection(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (state.submitted) {
-                item { ScoreSummaryBanner(state, onToggleOnlyWrong, onRestart, onExit) }
+                item(key = "c-score", contentType = "score") { ScoreSummaryBanner(state, onToggleOnlyWrong, onRestart, onExit) }
             }
-            item {
+            item(key = "c-passage-header-$passageIdx", contentType = "passageHeader") {
                 Panel {
                     Row(
                         Modifier.fillMaxWidth().clickable(onClick = withFeedback { showPassageText = !showPassageText }),
@@ -1297,18 +1329,30 @@ private fun CarefulReadingSection(
                         Text("${active.label} 原文", color = AccentColor, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Text(if (showPassageText) "收起原文" else "展开原文", color = AccentColor, fontSize = 13.sp)
                     }
-                    AnimatedVisibility(showPassageText) {
-                        Column {
-                            Spacer(Modifier.height(10.dp))
-                            Text(active.passage, fontSize = 16.sp, lineHeight = 26.sp)
-                        }
+                }
+            }
+            if (showPassageText) {
+                itemsIndexed(
+                    paragraphs,
+                    key = { i, _ -> "c-para-$passageIdx-$i" },
+                    contentType = { _, _ -> "para" }
+                ) { _, para ->
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = CardSurface,
+                        border = BorderStroke(1.dp, Line),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            para,
+                            fontSize = 16.sp,
+                            lineHeight = 26.sp,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                        )
                     }
                 }
             }
-            val qs = if (state.submitted && state.reviewOnlyWrong) {
-                active.questions.filter { state.answers[it.no] != it.answer }
-            } else active.questions
-            items(qs, key = { "cq-${it.no}" }) { q ->
+            items(qs, key = { "cq-${it.no}" }, contentType = { "question" }) { q ->
                 ChoiceQuestionCard(
                     question = q,
                     selected = state.answers[q.no],

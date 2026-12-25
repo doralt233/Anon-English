@@ -61,6 +61,7 @@ fun VocabBrowserScreen(
     val listState = rememberLazyListState()
 
     var filtered by remember { mutableStateOf(emptyList<WordStatus>()) }
+    var ready by remember { mutableStateOf(false) }
     LaunchedEffect(state.words, query, filter) {
         val q = query.trim()
         if (q.isNotEmpty()) delay(100)
@@ -79,6 +80,13 @@ fun VocabBrowserScreen(
                 else item.word.english.contains(q, true) || item.word.meaning.contains(q, true)
             }
         }
+        ready = true
+    }
+    val onToggleWord = remember {
+        { wordId: Long -> expandedId = if (expandedId == wordId) null else wordId }
+    }
+    val onRequestSkipWord = remember {
+        { word: WordEntity -> confirmSkip = word }
     }
 
     LaunchedEffect(filter, query) {
@@ -163,7 +171,7 @@ fun VocabBrowserScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (filtered.isEmpty()) {
+            if (ready && filtered.isEmpty()) {
                 item(key = "empty", contentType = "empty") {
                     Panel {
                         Text(
@@ -177,19 +185,19 @@ fun VocabBrowserScreen(
             items(
                 items = filtered,
                 key = { it.word.id },
-                contentType = { if (expandedId == it.word.id) "expanded" else "compact" }
+                contentType = { "word" }
             ) { item ->
                 VocabItemCard(
                     item = item,
                     accent = accent,
                     expanded = expandedId == item.word.id,
                     busy = busy,
-                    onToggle = { expandedId = if (expandedId == item.word.id) null else item.word.id },
+                    onToggle = onToggleWord,
                     speak = speak,
-                    onBookmark = { bookmarkWord(item.word.id) },
-                    onRemoveMistake = { removeMistake(item.word.id) },
-                    onRequestSkip = { confirmSkip = item.word },
-                    onUnskip = { unskipWord(item.word.id) }
+                    onBookmark = bookmarkWord,
+                    onRemoveMistake = removeMistake,
+                    onRequestSkip = onRequestSkipWord,
+                    onUnskip = unskipWord
                 )
             }
         }
@@ -218,12 +226,12 @@ private fun VocabItemCard(
     accent: Accent,
     expanded: Boolean,
     busy: Boolean,
-    onToggle: () -> Unit,
+    onToggle: (Long) -> Unit,
     speak: (String) -> Unit,
-    onBookmark: () -> Unit,
-    onRemoveMistake: () -> Unit,
-    onRequestSkip: () -> Unit,
-    onUnskip: () -> Unit
+    onBookmark: (Long) -> Unit,
+    onRemoveMistake: (Long) -> Unit,
+    onRequestSkip: (WordEntity) -> Unit,
+    onUnskip: (Long) -> Unit
 ) {
     val word = item.word
     val phonetic = if (accent == Accent.UK) word.ukPhonetic.ifBlank { word.phonetic } else word.phonetic
@@ -239,7 +247,7 @@ private fun VocabItemCard(
         color = CardSurface,
         border = BorderStroke(1.dp, Line),
         modifier = Modifier.fillMaxWidth()
-            .clickable(onClick = withFeedback(onToggle))
+            .clickable(onClick = withFeedback { onToggle(word.id) })
             .testTag("vocab_${word.english}")
     ) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -303,7 +311,7 @@ private fun VocabItemCard(
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(
                                 enabled = !busy,
-                                onClick = withFeedback { if (item.skipped) onUnskip() else onRequestSkip() },
+                                onClick = withFeedback { if (item.skipped) onUnskip(word.id) else onRequestSkip(word) },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 modifier = Modifier.testTag(if (item.skipped) "unskip_${word.english}" else "skip_${word.english}")
                             ) {
@@ -311,7 +319,7 @@ private fun VocabItemCard(
                             }
                             TextButton(
                                 enabled = !busy,
-                                onClick = withFeedback { if (saved) onRemoveMistake() else onBookmark() },
+                                onClick = withFeedback { if (saved) onRemoveMistake(word.id) else onBookmark(word.id) },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(if (saved) "移出生词本" else "加入生词本", fontWeight = FontWeight.SemiBold)

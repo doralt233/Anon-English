@@ -3,6 +3,7 @@
 优先遵循用户当次明确要求。Codex 和 Gemini 共用下列三种模式，按任务选择并在交付时说明实际执行的检查。
 
 - 快速修改。用户只要求改源码、文案、样式，或明确说先不验证、先不打包时，直接编辑源码，不调用 Gradle，不提供旧 APK 冒充新包。`bash anon.sh quick` 仅显示模式，可以省略。
+- 纯单元测试。仅需验证测试逻辑而无需输出调试包时，执行 `bash anon.sh test`（全量）或 `bash anon.sh test '*StudyPlanTest'`（定向），跳过 APK 打包与签名；需导出 UI 截图审查时加 `ANON_SCREENSHOTS=1`。
 - 日常测试。功能开发、修复或请求测试包时默认执行 `bash anon.sh daily`。已知相关测试时用一次 `bash anon.sh daily '*StudyPlanTest'` 等合适的过滤表达式替代。只交付单份调试包 `build/anon/daily/Anon-English-daily.apk`。大范围数据库、签名或迁移改动增加对应验证。
 - 正式发布。用户请求正式版本时检查版本号、兼容性与变更，再用 `bash anon.sh release` 跑完整测试、Lint、设备包构建和签名、资源校验。只交付单份标准签名安装包。发布前确认版本、签名和 SHA-256。仅在用户要求时推送、打标签或发布 GitHub Release，并核对远端结果。
 

@@ -5,13 +5,17 @@ cd "$root"
 mode=${1:-daily}
 case "$mode" in
   quick) echo '快速修改模式，无构建、测试或发布操作。'; exit 0 ;;
+  test) tasks=(:app:testDebugUnitTest); variant= ;;
   daily) tasks=(:app:assembleDebug); variant=debug ;;
-  release) tasks=(--max-workers=1 --continue :app:assembleDevice :app:testDebugUnitTest :app:lintDebug); variant=device ;;
-  *) echo "用法: bash anon.sh quick | daily [测试过滤表达式] | release" >&2; exit 2 ;;
+  release) tasks=(--max-workers=1 --continue :app:testDebugUnitTest :app:assembleDevice :app:lintDebug); variant=device ;;
+  *) echo "用法: bash anon.sh quick | test [测试过滤表达式] | daily [测试过滤表达式] | release" >&2; exit 2 ;;
 esac
 if (( $# > 2 )) || [[ $mode == release && $# -gt 1 ]]; then exit 2; fi
-if [[ $mode == daily && $# == 2 ]]; then
-  tasks+=(:app:testDebugUnitTest --tests "$2")
+if [[ ( $mode == daily || $mode == test ) && $# == 2 ]]; then
+  tasks+=(--tests "$2")
+  if [[ $mode == daily ]]; then
+    tasks=(:app:assembleDebug :app:testDebugUnitTest --tests "$2")
+  fi
 fi
 
 if [[ -f .anon-build.env ]]; then source .anon-build.env; fi
@@ -47,12 +51,20 @@ else
 fi
 if [[ -n ${ANON_INIT:-} ]]; then args+=(-I "$ANON_INIT"); fi
 if [[ ${ANON_OFFLINE:-0} == 1 && ${ANON_ONLINE:-0} != 1 ]]; then args+=(--offline); fi
-if [[ $mode == daily && $# -lt 2 ]]; then args+=(--configuration-cache); fi
+if [[ ${ANON_SCREENSHOTS:-0} == 1 ]]; then args+=(-Panon.screenshots=true); fi
+if [[ ( $mode == daily || $mode == test ) && $# -lt 2 ]]; then args+=(--configuration-cache); fi
 if [[ $mode == release ]]; then
   [[ ! -f writing.properties ]] || { echo '请将本地 writing.properties 移出正式构建，避免嵌入个人密钥'; exit 1; }
+  # Stop idle daily Gradle/Kotlin daemons before release builds to free ~2 GB RAM on WSL2.
+  bash ./gradlew --stop >/dev/null 2>&1 || true
 fi
-# Do not pass the mirror lock to a long-lived build daemon.
-bash ./gradlew "${args[@]}" "${tasks[@]}" 9>&-
+# Run Gradle at lower CPU/IO priority so WSL2 builds do not freeze desktop responsiveness,
+# and do not pass the mirror lock to a long-lived build daemon.
+run_prio=()
+if command -v ionice >/dev/null 2>&1; then run_prio+=(ionice -c 2 -n 7); fi
+if command -v nice >/dev/null 2>&1; then run_prio+=(nice -n 10); fi
+"${run_prio[@]}" bash ./gradlew "${args[@]}" "${tasks[@]}" 9>&-
+if [[ $mode == test ]]; then exit 0; fi
 apk="app/build/outputs/apk/$variant/app-$variant.apk"
 [[ -s "$apk" ]]
 if [[ $mode == release || -n ${ANON_CERT:-} ]]; then

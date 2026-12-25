@@ -14,6 +14,7 @@ import java.io.InputStream
  */
 object VocabCatalog {
     const val CATALOG_VERSION = 2
+    @Volatile private var cachedAll: List<WordEntity>? = null
 
     private fun assetName(level: Level) = when (level) {
         Level.CET4 -> "vocab_cet4.tsv"
@@ -46,8 +47,12 @@ object VocabCatalog {
             lines.mapNotNull { parseLine(level, it) }.toList()
         }
 
-    fun loadAll(assets: AssetManager): List<WordEntity> =
-        Level.entries.flatMap { level ->
-            assets.open(assetName(level)).use { parseStream(level, it) }
+    fun loadAll(assets: AssetManager): List<WordEntity> {
+        cachedAll?.let { return it }
+        return synchronized(this) {
+            cachedAll ?: Level.entries.flatMap { level ->
+                assets.open(assetName(level)).use { parseStream(level, it) }
+            }.also { cachedAll = it }
         }
+    }
 }

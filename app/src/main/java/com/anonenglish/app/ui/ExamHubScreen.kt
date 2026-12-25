@@ -60,6 +60,8 @@ fun ExamHubScreen(
         if (papers.isEmpty()) ""
         else "${papers.last().shortPeriod} – ${papers.first().shortPeriod}"
     }
+    val papersById = remember(papers) { papers.associateBy { it.id } }
+    val visibleDrafts = remember(drafts, papersById) { drafts.filter { it.paperId in papersById } }
 
     Column(
         Modifier.fillMaxSize().navigationBarsPadding(),
@@ -84,7 +86,7 @@ fun ExamHubScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
+            item(key = "hub-summary", contentType = "summary") {
                 Panel {
                     Row(
                         Modifier.fillMaxWidth(),
@@ -115,26 +117,29 @@ fun ExamHubScreen(
                 }
             }
 
-            if (state.level == Level.CET6 && tab != 2) item {
+            if (state.level == Level.CET6 && tab != 2) item(key = "cet6-note", contentType = "note") {
                 Text("2025 年 6 月第 2、3 套的阅读和翻译在底本中重复，套次待核实。练过一套可跳过另一套的相同部分。",
                     color = Muted, fontSize = 13.sp)
             }
             if (tab == 0) {
-                items(drafts.filter { d -> papers.any { it.id == d.paperId } },
-                    key = { "draft-${it.paperId}-${it.mode}" }) { d ->
-                    ResumeCard(d, papers.first { it.id == d.paperId }, onStartExam)
+                items(
+                    visibleDrafts,
+                    key = { "draft-${it.paperId}-${it.mode}" },
+                    contentType = { "draft" }
+                ) { d ->
+                    papersById[d.paperId]?.let { ResumeCard(d, it, onStartExam) }
                 }
             }
-            if (tab == 2) item { MainAction("打开错题本", onClick = openReview) }
+            if (tab == 2) item(key = "open-review", contentType = "action") { MainAction("打开错题本", onClick = openReview) }
             when (tab) {
                 0 -> {
-                    item {
+                    item(key = "mock-hint", contentType = "note") {
                         Text(
                             "全真模考含听力原声与写作翻译（125分钟）；笔试阅读模考含选词+匹配+仔细阅读（70分钟，纯离线随时刷）。",
                             color = Muted, fontSize = 13.sp, lineHeight = 20.sp
                         )
                     }
-                    items(papers, key = { it.id }) { paper ->
+                    items(papers, key = { it.id }, contentType = { "mockPaper" }) { paper ->
                         val fullBest = bestByPaperAndMode[paper.id to ExamMode.MOCK_FULL.name]
                         val readBest = bestByPaperAndMode[paper.id to ExamMode.MOCK_READING.name]
                         MockPaperCard(
@@ -147,13 +152,13 @@ fun ExamHubScreen(
                     }
                 }
                 1 -> {
-                    item {
+                    item(key = "section-hint", contentType = "note") {
                         Text(
                             "点击任意题型展开近年真题列表，聚焦薄弱题型逐项突破。",
                             color = Muted, fontSize = 13.sp, lineHeight = 20.sp
                         )
                     }
-                    items(ExamMode.practiceSections, key = { it.name }) { sectionMode ->
+                    items(ExamMode.practiceSections, key = { it.name }, contentType = { "section" }) { sectionMode ->
                         val isOpen = expandedSection == sectionMode.name
                         SectionCategoryCard(
                             mode = sectionMode,
@@ -169,7 +174,7 @@ fun ExamHubScreen(
                 }
                 else -> {
                     if (attempts.isEmpty()) {
-                        item {
+                        item(key = "history-empty", contentType = "empty") {
                             Panel {
                                 Subheading("还没有练习记录")
                                 Spacer(Modifier.height(6.dp))
@@ -180,7 +185,7 @@ fun ExamHubScreen(
                             }
                         }
                     } else {
-                        items(attempts, key = { it.id }) { item ->
+                        items(attempts, key = { it.id }, contentType = { "attempt" }) { item ->
                             AttemptHistoryCard(
                                 attempt = item,
                                 onReview = { onReviewAttempt(item.id) },
@@ -325,7 +330,8 @@ private fun SectionCategoryCard(
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = CardSurface,
-        shadowElevation = if (LocalDark.current) 0.dp else 1.dp,
+        shadowElevation = 0.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column {

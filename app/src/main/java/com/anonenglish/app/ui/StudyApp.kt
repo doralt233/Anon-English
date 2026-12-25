@@ -42,6 +42,8 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     Skills("听说读写", Glyphs.Audio), Mine("我的", Glyphs.Person)
 }
 
+private val tabRouteSet = Tab.entries.mapTo(hashSetOf()) { it.name }
+
 @Composable
 fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
     val library = LocalLibrary.current
@@ -144,8 +146,8 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                     navigator,
                     startDestination = Tab.Today.name,
                     enterTransition = {
-                        val isTabSwitch = initialState.destination.route in Tab.entries.map { it.name } &&
-                            targetState.destination.route in Tab.entries.map { it.name }
+                        val isTabSwitch = initialState.destination.route in tabRouteSet &&
+                            targetState.destination.route in tabRouteSet
                         if (isTabSwitch) fadeIn(tween(150))
                         else slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.Start,
@@ -154,8 +156,8 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                         ) + fadeIn(tween(180))
                     },
                     exitTransition = {
-                        val isTabSwitch = initialState.destination.route in Tab.entries.map { it.name } &&
-                            targetState.destination.route in Tab.entries.map { it.name }
+                        val isTabSwitch = initialState.destination.route in tabRouteSet &&
+                            targetState.destination.route in tabRouteSet
                         if (isTabSwitch) fadeOut(tween(110))
                         else slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.Start,
@@ -164,8 +166,8 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                         ) + fadeOut(tween(140))
                     },
                     popEnterTransition = {
-                        val isTabSwitch = initialState.destination.route in Tab.entries.map { it.name } &&
-                            targetState.destination.route in Tab.entries.map { it.name }
+                        val isTabSwitch = initialState.destination.route in tabRouteSet &&
+                            targetState.destination.route in tabRouteSet
                         if (isTabSwitch) fadeIn(tween(150))
                         else slideIntoContainer(
                             AnimatedContentTransitionScope.SlideDirection.End,
@@ -174,8 +176,8 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                         ) + fadeIn(tween(180))
                     },
                     popExitTransition = {
-                        val isTabSwitch = initialState.destination.route in Tab.entries.map { it.name } &&
-                            targetState.destination.route in Tab.entries.map { it.name }
+                        val isTabSwitch = initialState.destination.route in tabRouteSet &&
+                            targetState.destination.route in tabRouteSet
                         if (isTabSwitch) fadeOut(tween(110))
                         else slideOutOfContainer(
                             AnimatedContentTransitionScope.SlideDirection.End,

@@ -1,14 +1,9 @@
 package com.anonenglish.app.ui.components
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -16,15 +11,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -46,30 +38,23 @@ object AppTokens {
 }
 
 /**
- * Tactile spring press scale for touch-first interactions (zero hover dependency).
+ * Lightweight no-op pressScale kept for source compatibility; native Material 3 ripple handles
+ * touch feedback without per-item composed coroutines or graphicsLayer allocations during scrolls.
  */
+@Suppress("UNUSED_PARAMETER")
 fun Modifier.pressScale(
     interactionSource: InteractionSource,
     pressedScale: Float = 0.975f
-): Modifier = composed {
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f),
-        label = "pressScale"
-    )
-    this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
+): Modifier = this
 
 @Composable
 fun withFeedback(action: () -> Unit): () -> Unit {
     val feedback = LocalHapticFeedback.current
-    return {
-        feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        action()
+    return remember(feedback, action) {
+        {
+            feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            action()
+        }
     }
 }
 
@@ -154,8 +139,8 @@ fun Panel(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         shape = RoundedCornerShape(AppTokens.CardRadius),
         color = CardSurface,
-        shadowElevation = if (dark) 0.dp else 0.75.dp,
-        border = BorderStroke(1.dp, Line.copy(alpha = if (dark) 1f else 0.85f)),
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, Line.copy(alpha = if (dark) 1f else 0.92f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(AppTokens.SpaceXL), content = content)
@@ -190,17 +175,14 @@ fun Subheading(title: String, modifier: Modifier = Modifier) {
 
 @Composable
 fun MainAction(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
     Button(
         onClick = withFeedback(onClick),
         enabled = enabled,
-        interactionSource = interaction,
         shape = RoundedCornerShape(AppTokens.ButtonRadius),
         elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
-            .pressScale(interaction, pressedScale = 0.98f)
     ) {
         Text(label, fontSize = 16.5.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.width(10.dp))
@@ -210,11 +192,9 @@ fun MainAction(label: String, enabled: Boolean = true, onClick: () -> Unit) {
 
 @Composable
 fun SpeakButton(description: String, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
     IconButton(
         onClick = withFeedback(onClick),
-        interactionSource = interaction,
-        modifier = Modifier.size(48.dp).pressScale(interaction, pressedScale = 0.90f)
+        modifier = Modifier.size(48.dp)
     ) {
         Box(
             Modifier

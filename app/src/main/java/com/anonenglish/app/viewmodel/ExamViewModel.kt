@@ -27,6 +27,12 @@ enum class ExamTab(val label: String) {
     TRANSLATION("翻译")
 }
 
+data class ExamTimerState(
+    val remainingSec: Int,
+    val timerPaused: Boolean,
+    val submitted: Boolean
+)
+
 data class ExamSessionState(
     val paper: ExamPaper,
     val mode: ExamMode,
@@ -103,8 +109,25 @@ class ExamViewModel(
         ExamMode.TRANSLATION -> listOf(ExamTab.TRANSLATION)
     }
 
-    private val _state = MutableStateFlow(buildInitial(paper, mode, history, draft))
+    private val initial = buildInitial(paper, mode, history, draft)
+    private val _state = MutableStateFlow(initial)
     val state = _state.asStateFlow()
+    private val _contentState = MutableStateFlow(normalizeContent(initial))
+    val contentState = _contentState.asStateFlow()
+    private val _timerState = MutableStateFlow(timerOf(initial))
+    val timerState = _timerState.asStateFlow()
+
+    private fun normalizeContent(s: ExamSessionState): ExamSessionState =
+        if (s.submitted) s else s.copy(elapsedSec = 0, remainingSec = s.mode.durationSec)
+
+    private fun timerOf(s: ExamSessionState): ExamTimerState =
+        ExamTimerState(s.remainingSec, s.timerPaused, s.submitted)
+
+    private fun setState(next: ExamSessionState) {
+        _state.value = next
+        _contentState.value = normalizeContent(next)
+        _timerState.value = timerOf(next)
+    }
 
     private fun buildInitial(paper: ExamPaper, mode: ExamMode, history: ExamAttemptEntity?, draft: ExamDraft?): ExamSessionState {
         val tabs = tabsFor(mode)
@@ -162,60 +185,60 @@ class ExamViewModel(
     fun customizeGrade(type: Exercise, options: GradePayloadOverride) {
         val cur = _state.value
         if (cur.submitted) return
-        _state.value = if (type == Exercise.ESSAY) cur.copy(writingOverride = options)
-            else cur.copy(translationOverride = options)
+        setState(if (type == Exercise.ESSAY) cur.copy(writingOverride = options)
+            else cur.copy(translationOverride = options))
     }
 
     fun selectTab(tab: ExamTab) {
         val cur = _state.value
         if (tab in cur.tabs && tab != cur.activeTab) {
-            _state.value = cur.copy(activeTab = tab)
+            setState(cur.copy(activeTab = tab))
         }
     }
 
     fun choose(questionNo: Int, answer: String) {
         val cur = _state.value
         if (cur.submitted) return
-        _state.value = cur.copy(answers = cur.answers + (questionNo to answer))
+        setState(cur.copy(answers = cur.answers + (questionNo to answer)))
     }
 
     fun clearChoice(questionNo: Int) {
         val cur = _state.value
         if (cur.submitted) return
-        _state.value = cur.copy(answers = cur.answers - questionNo)
+        setState(cur.copy(answers = cur.answers - questionNo))
     }
 
     fun editWriting(text: String) {
         val cur = _state.value
         if (cur.submitted) return
-        _state.value = cur.copy(writingDraft = text.take(MAX_DRAFT))
+        setState(cur.copy(writingDraft = text.take(MAX_DRAFT)))
     }
 
     fun editTranslation(text: String) {
         val cur = _state.value
         if (cur.submitted) return
-        _state.value = cur.copy(translationDraft = text.take(MAX_DRAFT))
+        setState(cur.copy(translationDraft = text.take(MAX_DRAFT)))
     }
 
     fun toggleTimerPause() {
         val cur = _state.value
         if (cur.submitted) return
-        _state.value = cur.copy(timerPaused = !cur.timerPaused)
+        setState(cur.copy(timerPaused = !cur.timerPaused))
     }
 
     fun tickSecond() {
         val cur = _state.value
         if (cur.submitted || cur.timerPaused || cur.remainingSec <= 0) return
-        _state.value = cur.copy(
+        setState(cur.copy(
             elapsedSec = cur.elapsedSec + 1,
             remainingSec = (cur.remainingSec - 1).coerceAtLeast(0)
-        )
+        ))
     }
 
     fun toggleOnlyWrong() {
         val cur = _state.value
         if (!cur.submitted) return
-        _state.value = cur.copy(reviewOnlyWrong = !cur.reviewOnlyWrong)
+        setState(cur.copy(reviewOnlyWrong = !cur.reviewOnlyWrong))
     }
 
     fun restart(draft: ExamDraft? = null) {
@@ -223,7 +246,7 @@ class ExamViewModel(
         if (cur.gradingSubjective || cur.subjectiveError != null) return
         viewModelScope.coroutineContext.cancelChildren()
         persistedAttempt = false
-        _state.value = buildInitial(cur.paper, cur.mode, null, draft)
+        setState(buildInitial(cur.paper, cur.mode, null, draft))
     }
 
     fun submit(
@@ -252,7 +275,7 @@ class ExamViewModel(
             writingScore15 = null,
             translationScore15 = null
         )
-        _state.value = cur.copy(
+        setState(cur.copy(
             submitted = true,
             timerPaused = true,
             result = provisionalResult,
@@ -260,7 +283,7 @@ class ExamViewModel(
             subjectiveError = null,
             usedOnlineAi = true,
             usedModel = clean.model
-        )
+        ))
         runOnlineSubjectiveGrading(clean, onPersist, writingOverride, translationOverride)
     }
 
@@ -280,12 +303,12 @@ class ExamViewModel(
             fallbackToOfflineGrading(onPersist)
             return
         }
-        _state.value = cur.copy(
+        setState(cur.copy(
             gradingSubjective = true,
             subjectiveError = null,
             usedOnlineAi = true,
             usedModel = clean.model
-        )
+        ))
         runOnlineSubjectiveGrading(clean, onPersist, writingOverride, translationOverride)
     }
 
@@ -312,20 +335,20 @@ class ExamViewModel(
             ?: buildObjectiveExplainContext(cur.paper, questionNo, cur.answers[questionNo], clean)
             ?: return
         val sysPrompt = customSystemOverride?.trim() ?: clean.customExplainInstruction
-        _state.value = cur.copy(
+        setState(cur.copy(
             explainingNos = cur.explainingNos + questionNo,
             explainErrors = cur.explainErrors - questionNo
-        )
+        ))
         viewModelScope.launch {
             try {
                 val reply = ChatWritingApi.from(clean)
                     .explainQuestion(context, sysPrompt)
                 val latest = _state.value
-                _state.value = latest.copy(
+                setState(latest.copy(
                     aiExplanations = latest.aiExplanations + (questionNo to reply),
                     explainingNos = latest.explainingNos - questionNo,
                     explainErrors = latest.explainErrors - questionNo
-                )
+                ))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -335,10 +358,10 @@ class ExamViewModel(
                     else -> "AI 精讲返回异常，请重试。"
                 }
                 val latest = _state.value
-                _state.value = latest.copy(
+                setState(latest.copy(
                     explainingNos = latest.explainingNos - questionNo,
                     explainErrors = latest.explainErrors + (questionNo to msg)
-                )
+                ))
             }
         }
     }
@@ -371,10 +394,10 @@ class ExamViewModel(
                     is IOException -> "网络连接失败，请检查网络或代理设置后重试。"
                     else -> "AI 批改返回格式异常，请重试或改用离线规则估分。"
                 }
-                _state.value = _state.value.copy(
+                setState(_state.value.copy(
                     gradingSubjective = false,
                     subjectiveError = message
-                )
+                ))
             }
         }
     }
@@ -395,7 +418,7 @@ class ExamViewModel(
             translationScore15 = tReport?.score
         )
         val hasActualWork = base.hasAnyInput
-        _state.value = base.copy(
+        setState(base.copy(
             submitted = true,
             timerPaused = true,
             gradingSubjective = false,
@@ -406,7 +429,7 @@ class ExamViewModel(
             usedOnlineAi = usedOnline,
             usedModel = usedModel,
             savedAsCompleted = hasActualWork || base.fromHistory
-        )
+        ))
         if (!persistedAttempt && hasActualWork) {
             persistedAttempt = true
             val snapshot = ExamAnswersSnapshot(

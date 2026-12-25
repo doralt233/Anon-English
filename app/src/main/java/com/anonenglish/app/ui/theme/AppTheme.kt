@@ -144,67 +144,72 @@ fun AppTheme(
         if (safeInkIndex != 0) Color(inkOptions[safeInkIndex].second)
         else if (pink) Color(0xFF40263A) else Color(0xFF152F2B)
     }
-    val colors = if (dark) {
-        val primary = if (pink) Color(0xFFDF568F) else Color(0xFF22A68C)
-        val wash = if (pink) Color(0xFF3C2232) else Color(0xFF183833)
-        val bg = if (pink) Color(0xFF141014) else Color(0xFF0F1514)
-        val surface = if (pink) Color(0xFF211A20) else Color(0xFF182120)
-        val subtle = if (pink) Color(0xFF2B222A) else Color(0xFF202B29)
-        darkColorScheme(
-            primary = primary,
-            onPrimary = Color.White,
-            primaryContainer = wash,
-            onPrimaryContainer = if (pink) Color(0xFFFFD0E2) else Color(0xFFB7F3E6),
-            secondary = primary,
-            onSecondary = Color.White,
-            secondaryContainer = wash,
-            onSecondaryContainer = ink,
-            background = bg,
-            onBackground = ink,
-            surface = surface,
-            onSurface = ink,
-            surfaceTint = Color.Transparent,
-            surfaceContainerLowest = bg,
-            surfaceContainerLow = subtle,
-            surfaceContainer = surface,
-            surfaceContainerHigh = surface,
-            surfaceContainerHighest = subtle,
-            onSurfaceVariant = if (pink) Color(0xFFBCA2B1) else Color(0xFF96B2AD),
-            outline = if (pink) Color(0xFF594655) else Color(0xFF3C524F),
-            outlineVariant = if (pink) Color(0xFF3A2D38) else Color(0xFF283A37)
-        )
-    } else {
-        val primary = if (pink) Color(0xFFC63976) else Color(0xFF007D68)
-        val wash = if (pink) Color(0xFFFFE5F0) else Color(0xFFDEF7F0)
-        lightColorScheme(
-            primary = primary,
-            onPrimary = Color.White,
-            primaryContainer = wash,
-            onPrimaryContainer = if (pink) Color(0xFF83234E) else Color(0xFF005143),
-            secondary = primary,
-            onSecondary = Color.White,
-            secondaryContainer = wash,
-            onSecondaryContainer = ink,
-            background = if (pink) Color(0xFFFFF7FA) else Color(0xFFF5F8F9),
-            onBackground = ink,
-            surface = Color.White,
-            onSurface = ink,
-            surfaceTint = Color.Transparent,
-            surfaceContainerLowest = Color.White,
-            surfaceContainerLow = if (pink) Color(0xFFFCF4F8) else Color(0xFFF3F7F6),
-            surfaceContainer = Color.White,
-            surfaceContainerHigh = Color.White,
-            surfaceContainerHighest = if (pink) Color(0xFFF7EAF0) else Color(0xFFEAF2F0),
-            onSurfaceVariant = if (pink) Color(0xFF7D6372) else Color(0xFF5D716D),
-            outline = if (pink) Color(0xFFD7BECE) else Color(0xFFC1D3CF),
-            outlineVariant = if (pink) Color(0xFFF1E0EA) else Color(0xFFE5EEEC)
-        )
+    val colors = remember(dark, pink, ink) {
+        if (dark) {
+            val primary = if (pink) Color(0xFFDF568F) else Color(0xFF22A68C)
+            val wash = if (pink) Color(0xFF3C2232) else Color(0xFF183833)
+            val bg = if (pink) Color(0xFF141014) else Color(0xFF0F1514)
+            val surface = if (pink) Color(0xFF211A20) else Color(0xFF182120)
+            val subtle = if (pink) Color(0xFF2B222A) else Color(0xFF202B29)
+            darkColorScheme(
+                primary = primary,
+                onPrimary = Color.White,
+                primaryContainer = wash,
+                onPrimaryContainer = if (pink) Color(0xFFFFD0E2) else Color(0xFFB7F3E6),
+                secondary = primary,
+                onSecondary = Color.White,
+                secondaryContainer = wash,
+                onSecondaryContainer = ink,
+                background = bg,
+                onBackground = ink,
+                surface = surface,
+                onSurface = ink,
+                surfaceTint = Color.Transparent,
+                surfaceContainerLowest = bg,
+                surfaceContainerLow = subtle,
+                surfaceContainer = surface,
+                surfaceContainerHigh = surface,
+                surfaceContainerHighest = subtle,
+                onSurfaceVariant = if (pink) Color(0xFFBCA2B1) else Color(0xFF96B2AD),
+                outline = if (pink) Color(0xFF594655) else Color(0xFF3C524F),
+                outlineVariant = if (pink) Color(0xFF3A2D38) else Color(0xFF283A37)
+            )
+        } else {
+            val primary = if (pink) Color(0xFFC63976) else Color(0xFF007D68)
+            val wash = if (pink) Color(0xFFFFE5F0) else Color(0xFFDEF7F0)
+            lightColorScheme(
+                primary = primary,
+                onPrimary = Color.White,
+                primaryContainer = wash,
+                onPrimaryContainer = if (pink) Color(0xFF83234E) else Color(0xFF005143),
+                secondary = primary,
+                onSecondary = Color.White,
+                secondaryContainer = wash,
+                onSecondaryContainer = ink,
+                background = if (pink) Color(0xFFFFF7FA) else Color(0xFFF5F8F9),
+                onBackground = ink,
+                surface = Color.White,
+                onSurface = ink,
+                surfaceTint = Color.Transparent,
+                surfaceContainerLowest = Color.White,
+                surfaceContainerLow = if (pink) Color(0xFFFCF4F8) else Color(0xFFF3F7F6),
+                surfaceContainer = Color.White,
+                surfaceContainerHigh = Color.White,
+                surfaceContainerHighest = if (pink) Color(0xFFF7EAF0) else Color(0xFFEAF2F0),
+                onSurfaceVariant = if (pink) Color(0xFF7D6372) else Color(0xFF5D716D),
+                outline = if (pink) Color(0xFFD7BECE) else Color(0xFFC1D3CF),
+                outlineVariant = if (pink) Color(0xFFF1E0EA) else Color(0xFFE5EEEC)
+            )
+        }
+    }
+    val scaledDensity = remember(display, reading.size) {
+        Density(display.density, display.fontScale * reading.size / 100f)
     }
     CompositionLocalProvider(
         LocalPink provides pink,
         LocalDark provides dark,
         LocalCustomCountdownFace provides reading.customCountdownFace,
-        LocalDensity provides Density(display.density, display.fontScale * reading.size / 100f)
+        LocalDensity provides scaledDensity
     ) {
         MaterialTheme(colorScheme = colors, typography = type, shapes = AppShapes) {
             ProvideTextStyle(type.bodyLarge, content = content)

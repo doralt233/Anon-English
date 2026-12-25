@@ -234,6 +234,9 @@ fun AiSettingsScreen(
                 Spacer(Modifier.height(2.dp))
                 Text("严格按 Base URL 识别所属服务商（在百炼等接口下填写第三方模型不会误跳）。支持自定义添加常用接口与模型。", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
                 Spacer(Modifier.height(10.dp))
+                val currentEndpointProviderId = remember(draft.baseUrl, draft.model, draft.customProviders) {
+                    providerIdForEndpoint(draft.baseUrl, draft.model, draft.customProviders)
+                }
                 FlowRow(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -242,7 +245,7 @@ fun AiSettingsScreen(
                     allProviders.forEach { preset ->
                         val selected = preset.id == activeProvider.id
                         val hasFree = preset.models.any { it.badge.isNotBlank() }
-                        val currentMatchesPreset = providerIdForEndpoint(draft.baseUrl, draft.model, draft.customProviders) == preset.id
+                        val currentMatchesPreset = currentEndpointProviderId == preset.id
                         val hasSavedKey = draft.saveProviderKeysLocally &&
                             ((currentMatchesPreset && draft.apiKey.isNotBlank()) || !draft.savedProviders[preset.id]?.apiKey.isNullOrBlank())
                         FilterChip(

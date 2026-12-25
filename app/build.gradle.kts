@@ -40,8 +40,8 @@ android {
         applicationId = "com.anonenglish.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.3.0"
+        versionCode = 20
+        versionName = "1.3.1"
         buildConfigField("boolean", "MOCK_WRITING", mockWriting.toString())
         for (key in listOf("BASE_URL", "API_KEY", "MODEL")) {
             buildConfigField("String", "WRITING_$key", setting(key))
@@ -75,7 +75,27 @@ android {
         compose = true
         buildConfig = true
     }
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { test ->
+            val requestedForks = providers.gradleProperty("anonTestForks").orNull?.toIntOrNull()
+            val defaultForks = minOf(2, (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1))
+            test.maxParallelForks = (requestedForks ?: defaultForks).coerceAtLeast(1)
+            test.jvmArgs(
+                "-XX:TieredStopAtLevel=1",
+                "-XX:CICompilerCount=2",
+                "-XX:ParallelGCThreads=2",
+                "-XX:ConcGCThreads=1"
+            )
+            test.systemProperty(
+                "anon.screenshots",
+                providers.gradleProperty("anon.screenshots")
+                    .orElse(providers.systemProperty("anon.screenshots"))
+                    .orElse("false")
+                    .get()
+            )
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -117,6 +137,27 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
+
+// Keep heavy verification tasks (unit tests, R8, Android Lint) from fighting over RAM,
+// while letting testDebugUnitTest use maxParallelForks internally at full speed.
+abstract class HeavyVerificationGate : org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None>
+
+val heavyVerificationGate = gradle.sharedServices.registerIfAbsent(
+    "heavyVerificationGate",
+    HeavyVerificationGate::class.java
+) {
+    maxParallelUsages.set(1)
+}
+
+tasks.configureEach {
+    if (name == "testDebugUnitTest" ||
+        (name.startsWith("minify") && name.endsWith("WithR8")) ||
+        name.startsWith("lintAnalyze") ||
+        name.startsWith("lintVitalAnalyze")
+    ) {
+        usesService(heavyVerificationGate)
+    }
+}
 
 // Restoring this task from Gradle's build cache loses Kotlin's local incremental state.
 // Keep up-to-date checks and incremental compilation on the persistent daily mirror.
