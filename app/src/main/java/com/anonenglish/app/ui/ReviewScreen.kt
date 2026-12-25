@@ -183,12 +183,20 @@ fun ReviewScreen(
     var filter by remember { mutableIntStateOf(0) }
     val visible = remember(all, filter) { all.filter { filter == 0 || it.category == categories[filter] } }
 
-    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = back) { Text("返回") }
-            Subheading("${state.level.title}错题本 · ${all.size} 题")
-        }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+    Column(
+        Modifier.fillMaxSize().navigationBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        AppTopBar(
+            title = "${state.level.title}错题本 · ${all.size} 题",
+            subtitle = "自动汇总模考、专项与听说读写答错的客观题",
+            back = back
+        )
+        LazyColumn(
+            Modifier.widthIn(max = 600.dp).fillMaxWidth().weight(1f),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp)
+        ) {
             item(key = "insights", contentType = "insights") {
                 Panel {
                     Subheading("近 7 天薄弱点 · 针对性复习")
@@ -323,7 +331,7 @@ private fun RetryItem(
         q.options.forEach { opt ->
             OutlinedButton(enabled = !tried, onClick = withFeedback { chosen = opt.key }, modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
-                colors = ButtonDefaults.outlinedButtonColors(containerColor = if (opt.key == chosen) SoftAccent else androidx.compose.ui.graphics.Color.White)) {
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = if (opt.key == chosen) SoftAccent else CardSurface)) {
                 Text("${opt.key}   ${opt.text}", Modifier.fillMaxWidth(), lineHeight = 22.sp, color = MaterialTheme.colorScheme.onSurface)
             }
         }
@@ -404,7 +412,7 @@ private fun SimilarCard(q: ReviewItem, ai: AiConfig, speech: EnglishSpeech) {
                 }
             }) { Text(if (busy) "正在出题…" else "AI 出一道同类题") }
             if (error) Text("生成失败，请重试或检查模型配置。")
-        } else Text("开启「我的 → 设置 → 在线 AI 批改」后，可根据本题生成一道新练习。", color = Muted)
+        } else Text("开启「我的 → 设置 → AI 服务与学习助手」后，可根据本题生成一道新练习。", color = Muted)
         exercise?.let { e ->
             if (e.listeningText.isNotBlank()) SpeakButton("听练习材料") { speech.speak(e.listeningText) }
             Text(e.question)

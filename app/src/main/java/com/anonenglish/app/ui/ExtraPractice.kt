@@ -240,7 +240,15 @@ internal fun WordMap(
     back: () -> Unit
 ) {
     val labels = listOf("全部", "未学", "待巩固", "已掌握", "生词", "已跳过")
-    val shades = listOf(
+    val dark = LocalDark.current
+    val shades = if (dark) listOf(
+        SoftAccent,
+        Color(0xFF283036),
+        Color(0xFF42341F),
+        Color(0xFF1D3B31),
+        Color(0xFF42222B),
+        Color(0xFF2E2A36)
+    ) else listOf(
         SoftAccent,
         Color(0xFFE9EEF2),
         Color(0xFFFFE9BC),
@@ -279,7 +287,7 @@ internal fun WordMap(
     }
     val detail = chosen?.let { byId[it] }
     val tileShape = RoundedCornerShape(12.dp)
-    val tileInk = Color(0xFF22363E)
+    val tileInk = if (dark) Color(0xFFEDE8F0) else Color(0xFF22363E)
 
     Column(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 16.dp)) {
         Row(

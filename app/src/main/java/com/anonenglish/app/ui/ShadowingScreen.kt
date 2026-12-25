@@ -194,9 +194,9 @@ fun ShadowingScreen(
                 }
                 Text(
                     if (hasRecording) "本句已录音" else "未录音",
-                    Modifier.background(if (hasRecording) Color(0xFFE7F7EF) else Track, CircleShape)
+                    Modifier.background(if (hasRecording) SuccessBg else Track, CircleShape)
                         .padding(horizontal = 8.dp, vertical = 2.dp),
-                    color = if (hasRecording) Color(0xFF1F7A54) else Muted,
+                    color = if (hasRecording) SuccessInk else Muted,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -277,13 +277,13 @@ fun ShadowingScreen(
                             fileRevision++
                         },
                         modifier = Modifier.testTag("shadowDeleteOne")
-                    ) { Text("删除本句录音", color = Color(0xFFB3382A), fontSize = 12.sp) }
+                    ) { Text("删除本句录音", color = DangerInk, fontSize = 12.sp) }
                 }
             }
 
             statusTip?.let { tip ->
                 Spacer(Modifier.height(8.dp))
-                Text(tip, color = if (permissionDenied) Color(0xFFB3382A) else Muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+                Text(tip, color = if (permissionDenied) DangerInk else Muted, fontSize = 12.5.sp, lineHeight = 18.sp)
             }
 
             HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Line)
@@ -337,7 +337,7 @@ fun ShadowingScreen(
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     enabled = !isRecording,
-                    border = BorderStroke(1.dp, Color(0xFFE5B3AC)),
+                    border = BorderStroke(1.dp, DangerInk.copy(alpha = 0.45f)),
                     onClick = withFeedback {
                         stopPlayback()
                         recordDir.listFiles { f -> f.extension == "m4a" }?.forEach { it.delete() }
@@ -345,7 +345,7 @@ fun ShadowingScreen(
                         statusTip = "已清空全部本机跟读录音。"
                     },
                     modifier = Modifier.testTag("shadowClearAll")
-                ) { Text("一键清空全部本机录音", color = Color(0xFFB3382A), fontSize = 13.sp) }
+                ) { Text("一键清空全部本机录音", color = DangerInk, fontSize = 13.sp) }
             }
         }
     }

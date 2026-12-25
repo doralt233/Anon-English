@@ -2,6 +2,7 @@ package com.anonenglish.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,10 +52,10 @@ import com.anonenglish.app.viewmodel.ExamViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val examCorrectInk = Color(0xFF096847)
-private val examCorrectBg = Color(0xFFE0F7EB)
-private val examWrongInk = Color(0xFFA53142)
-private val examWrongBg = Color(0xFFFFE5EB)
+private val examCorrectInk: Color @Composable get() = SuccessInk
+private val examCorrectBg: Color @Composable get() = SuccessBg
+private val examWrongInk: Color @Composable get() = DangerInk
+private val examWrongBg: Color @Composable get() = DangerBg
 private val bankedSlotRegex = Regex("\\[(2[6-9]|3[0-5])]")
 
 @Composable
@@ -95,6 +96,9 @@ fun ExamSessionScreen(
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val audioPlayer = remember(paper.id) { ExamAudioPlayer(context) }
+    LaunchedEffect(paper.listening.audioUrl) {
+        audioPlayer.refreshCacheStatus(paper.listening.audioUrl)
+    }
     DisposableEffect(audioPlayer) {
         onDispose { audioPlayer.release() }
     }
@@ -206,7 +210,7 @@ fun ExamSessionScreen(
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = AccentColor,
                                 selectedLabelColor = Color.White,
-                                containerColor = Color.White,
+                                containerColor = CardSurface,
                                 labelColor = Muted
                             ),
                             label = {
@@ -313,7 +317,7 @@ fun ExamSessionScreen(
 
         // Bottom Submit / Navigation Bar
         if (!state.submitted) {
-            Surface(color = Color.White, shadowElevation = 4.dp) {
+            Surface(color = CardSurface, shadowElevation = if (LocalDark.current) 0.dp else 4.dp) {
                 Row(
                     Modifier.widthIn(max = 660.dp).fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -594,10 +598,11 @@ private fun ListeningExamSection(
     Column(Modifier.fillMaxSize()) {
         // Sticky Audio Controller Card
         Surface(
-            color = Color.White,
-            shadowElevation = 2.dp,
-            shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+            color = CardSurface,
+            shadowElevation = if (LocalDark.current) 0.dp else 0.75.dp,
+            border = BorderStroke(1.dp, Line),
+            shape = RoundedCornerShape(AppTokens.CardRadius),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -629,7 +634,8 @@ private fun ListeningExamSection(
                         )
                         val posText = formatDuration(audioState.positionMs / 1000)
                         val durText = if (audioState.durationMs > 0) formatDuration(audioState.durationMs / 1000) else "--:--"
-                        Text("$posText / $durText", color = Muted, fontSize = 12.sp)
+                        val cacheTag = if (audioState.isOfflineCached) " · 已离线缓存" else " · 在线原声"
+                        Text("$posText / $durText$cacheTag", color = Muted, fontSize = 12.sp)
                     }
                     Box {
                         var expanded by remember { mutableStateOf(false) }
@@ -740,10 +746,15 @@ private fun BankedClozeSection(
     val wordMap = remember(banked) { banked.wordBank.associate { it.key to it.text } }
     var pickingBlankNo by remember { mutableStateOf<Int?>(null) }
     val activeAccent = AccentColor
+    val softWash = SoftAccent.copy(alpha = .65f)
+    val okInk = examCorrectInk
+    val okBg = examCorrectBg
+    val errInk = examWrongInk
+    val errBg = examWrongBg
     val listState = rememberLazyListState()
     LaunchedEffect(state.submitted) { if (state.submitted) listState.animateScrollToItem(0) }
 
-    val annotatedPassage = remember(banked.passage, state.answers, state.submitted, activeAccent) {
+    val annotatedPassage = remember(banked.passage, state.answers, state.submitted, activeAccent, softWash, okInk, okBg, errInk, errBg) {
         buildAnnotatedString {
             var last = 0
             for (match in bankedSlotRegex.findAll(banked.passage)) {
@@ -754,9 +765,9 @@ private fun BankedClozeSection(
                 val correctKey = banked.answers.firstOrNull { it.no == no }?.answer
                 val correctWord = correctKey?.let { wordMap[it] }
                 val (fg, bg) = when {
-                    !state.submitted -> activeAccent to Color(0xFFFFE2EF).copy(alpha = .5f)
-                    chosenKey == correctKey -> examCorrectInk to examCorrectBg
-                    else -> examWrongInk to examWrongBg
+                    !state.submitted -> activeAccent to softWash
+                    chosenKey == correctKey -> okInk to okBg
+                    else -> errInk to errBg
                 }
                 val label = when {
                     state.submitted && chosenKey != correctKey ->
@@ -821,7 +832,7 @@ private fun BankedClozeSection(
             val chosen = state.answers[item.no]
             val right = chosen == item.answer
             val bg = when {
-                !state.submitted -> Color.White
+                !state.submitted -> CardSurface
                 right -> examCorrectBg
                 else -> examWrongBg
             }
@@ -888,7 +899,7 @@ private fun BankedClozeSection(
         val usedByOther = state.answers.filter { (k, _) -> k in 26..35 && k != blankNo }.values.toSet()
         ModalBottomSheet(
             onDismissRequest = { pickingBlankNo = null },
-            containerColor = Color.White
+            containerColor = CardSurface
         ) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -1002,9 +1013,9 @@ private fun MatchingSection(
         if (combinedView) {
             // Top half: scrollable original paragraphs with quick A..O jump strip
             Surface(
-                color = Color.White,
+                color = CardSurface,
                 shape = RoundedCornerShape(18.dp),
-                shadowElevation = 1.dp,
+                shadowElevation = if (LocalDark.current) 0.dp else 1.dp,
                 modifier = Modifier.fillMaxWidth().weight(0.45f).padding(horizontal = 16.dp)
             ) {
                 Column(Modifier.fillMaxSize()) {
@@ -1344,7 +1355,7 @@ private fun ChoiceQuestionCard(
                     submitted && isAnswer -> examCorrectBg
                     submitted && isSelected && !isAnswer -> examWrongBg
                     isSelected -> SoftAccent
-                    else -> Color(0xFFFAF8FA)
+                    else -> CardSubtle
                 }
                 val ink = when {
                     submitted && isAnswer -> examCorrectInk
@@ -1370,7 +1381,7 @@ private fun ChoiceQuestionCard(
                 ) {
                     Box(
                         Modifier.size(28.dp).background(
-                            if (isSelected || (submitted && isAnswer)) Color.White else SoftAccent,
+                            if (isSelected || (submitted && isAnswer)) CardSurface else SoftAccent,
                             CircleShape
                         ),
                         contentAlignment = Alignment.Center
@@ -1424,7 +1435,7 @@ private fun ObjectiveExplanationBox(
         Modifier
             .padding(top = 10.dp)
             .fillMaxWidth()
-            .background(Color(0xFFF7F5FA), RoundedCornerShape(12.dp))
+            .background(CardSubtle, RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -1590,9 +1601,9 @@ private fun SubjectiveExamSection(
                     keyboardType = KeyboardType.Text
                 ),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Color.White,
-                    unfocusedContainerColor = Color.White,
-                    disabledContainerColor = Color.White
+                    focusedContainerColor = CardSurface,
+                    unfocusedContainerColor = CardSurface,
+                    disabledContainerColor = CardSurface
                 ),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 25.sp)
             )

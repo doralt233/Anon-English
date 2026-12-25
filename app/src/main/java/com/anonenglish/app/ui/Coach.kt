@@ -88,7 +88,7 @@ internal fun Coach(feature: CoachFeature, material: String) {
             ) {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
-                    color = Color.White,
+                    color = CardSurface,
                     border = BorderStroke(1.dp, Line),
                     shadowElevation = 6.dp,
                     modifier = Modifier
@@ -151,12 +151,12 @@ internal fun Coach(feature: CoachFeature, material: String) {
                                 error.isNotBlank() -> {
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = Color(0xFFFFEFEA),
+                                        color = DangerBg,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
                                             error,
-                                            color = Color(0xFFA03326),
+                                            color = DangerInk,
                                             fontSize = 13.5.sp,
                                             lineHeight = 21.sp,
                                             modifier = Modifier.padding(12.dp)

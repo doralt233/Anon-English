@@ -1,6 +1,6 @@
 # Anon English 构建
 
-在项目根目录用 Bash 运行。WSL 下需 JDK 17、Android SDK 35、Build Tools 34.0.0、Git LFS 和 Python 3。首次克隆先运行 `git lfs pull`。日常与正式包共用应用 ID，调试包可调试，不作为正式发布附件。
+在项目根目录用 Bash 运行。WSL 下需 JDK 17、Android SDK 35、Build Tools 34.0.0 和 Python 3。日常与正式包共用应用 ID，调试包可调试，不作为正式发布附件。
 
 |场景|命令|产物|
 |---|---|---|
@@ -9,7 +9,7 @@
 |调试并跑指定测试|示例为 `bash anon.sh daily '*StudyPlanTest'`|同上|
 |正式发布前检查|`bash anon.sh release`|build/anon/release/Anon-English-release.apk|
 
-发布模式使用单个 Gradle 工作槽，避免大型检查同时抢占内存。发布命令运行全量 Debug 单元测试、Android Lint 和 assembleDevice，检查 Git LFS、APK 签名、对齐、包名、资源与语音包。不会自动改版本、推送或发布。只有命令成功后才能使用对应产物。正式发布前检查 Git 状态，按版本命名唯一 APK 并验证覆盖升级。现有 device 沿用本机调试签名，不能在新机器上随意重签后替代旧签名。
+发布模式使用单个 Gradle 工作槽，避免大型检查同时抢占内存。发布命令运行全量 Debug 单元测试、Android Lint 和 assembleDevice，检查 APK 签名、对齐、包名与资源一致性。不会自动改版本、推送或发布。只有命令成功后才能使用对应产物。正式发布前检查 Git 状态，按版本命名唯一 APK 并验证覆盖升级。现有 device 沿用本机调试签名，不能在新机器上随意重签后替代旧签名。
 
 ## 缓存和本机配置
 

@@ -65,19 +65,18 @@ fun ExamHubScreen(
         Modifier.fillMaxSize().navigationBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = withFeedback(back)) {
-                    Icon(Glyphs.Arrow, "返回", Modifier.rotate(180f))
+        AppTopBar(
+            title = "真题模考与专项",
+            maxWidth = 640.dp,
+            back = back,
+            trailing = {
+                Box(Modifier.padding(end = 6.dp)) {
+                    LevelPillSwitch(state.level, onSelectLevel)
                 }
-                Text("真题模考与专项", Modifier.weight(1f), fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                LevelPillSwitch(state.level, onSelectLevel)
             }
+        )
+        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
             Segment(listOf("模拟考试", "专项练习", "练习记录"), tab) { tab = it }
-            Spacer(Modifier.height(10.dp))
         }
 
         LazyColumn(
@@ -276,15 +275,15 @@ private fun MockPaperCard(
                 if (fullBest != null) {
                     Text(
                         "全真最佳 ${fullBest.estimatedScore}/${fullBest.maxScore}",
-                        Modifier.background(Color(0xFFE0F7EB), CircleShape).padding(horizontal = 9.dp, vertical = 3.dp),
-                        color = Color(0xFF096847), fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+                        Modifier.background(SuccessBg, CircleShape).padding(horizontal = 9.dp, vertical = 3.dp),
+                        color = SuccessInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
                     )
                 }
                 if (readBest != null) {
                     Text(
                         "阅读最佳 ${readBest.correctCount}/${readBest.totalCount}题",
-                        Modifier.background(Color(0xFFE0F7EB), CircleShape).padding(horizontal = 9.dp, vertical = 3.dp),
-                        color = Color(0xFF096847), fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+                        Modifier.background(SuccessBg, CircleShape).padding(horizontal = 9.dp, vertical = 3.dp),
+                        color = SuccessInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -325,8 +324,8 @@ private fun SectionCategoryCard(
     }
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = Color.White,
-        shadowElevation = 1.dp,
+        color = CardSurface,
+        shadowElevation = if (LocalDark.current) 0.dp else 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column {
@@ -396,9 +395,9 @@ private fun SectionCategoryCard(
                             if (best != null) {
                                 Text(
                                     "${best.correctCount}/${best.totalCount}",
-                                    Modifier.background(Color(0xFFE0F7EB), CircleShape)
+                                    Modifier.background(SuccessBg, CircleShape)
                                         .padding(horizontal = 8.dp, vertical = 3.dp),
-                                    color = Color(0xFF096847), fontSize = 12.sp, fontWeight = FontWeight.Bold
+                                    color = SuccessInk, fontSize = 12.sp, fontWeight = FontWeight.Bold
                                 )
                             } else {
                                 Text("练习", color = AccentColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)

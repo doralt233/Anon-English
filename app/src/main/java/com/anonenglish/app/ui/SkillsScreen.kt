@@ -37,6 +37,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.anonenglish.app.data.glossary
 import com.anonenglish.app.data.lessons
+import com.anonenglish.app.data.local.ExamAttemptEntity
 import com.anonenglish.app.data.local.WordStatus
 import com.anonenglish.app.model.*
 import com.anonenglish.app.ui.components.*
@@ -44,11 +45,80 @@ import com.anonenglish.app.ui.theme.*
 import com.anonenglish.app.viewmodel.StudyState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlin.math.roundToInt
 
-private val skillCorrectBg = Color(0xFFE7F7EF)
-private val skillCorrectInk = Color(0xFF1F7A54)
-private val skillWrongBg = Color(0xFFFFEFEF)
-private val skillWrongInk = Color(0xFFB3382A)
+private val skillCorrectBg: Color @Composable get() = SuccessBg
+private val skillCorrectInk: Color @Composable get() = SuccessInk
+private val skillWrongBg: Color @Composable get() = DangerBg
+private val skillWrongInk: Color @Composable get() = DangerInk
+
+internal fun buildSkillReadingAttempt(
+    paper: ExamPaper,
+    passage: ExamCarefulPassage,
+    answers: Map<Int, String>,
+    now: Long = System.currentTimeMillis()
+): ExamAttemptEntity? {
+    val validByNo = passage.questions.associateBy { it.no }
+    val clean = buildMap<Int, String> {
+        for ((no, raw) in answers) {
+            val q = validByNo[no] ?: continue
+            val chosen = raw.trim().uppercase()
+            if (chosen.length == 1 && q.options.any { it.key.equals(chosen, ignoreCase = true) }) {
+                put(no, chosen)
+            }
+        }
+    }
+    if (clean.isEmpty()) return null
+    val correctCount = passage.questions.count { clean[it.no]?.equals(it.answer, ignoreCase = true) == true }
+    val totalCount = passage.questions.size
+    return ExamAttemptEntity(
+        paperId = paper.id,
+        paperTitle = "${paper.shortPeriod} 第${paper.setNo}套 · ${passage.label}",
+        level = paper.examLevel,
+        mode = ExamMode.CAREFUL.name,
+        correctCount = correctCount,
+        totalCount = totalCount,
+        estimatedScore = (correctCount * 14.2).roundToInt(),
+        maxScore = (totalCount * 14.2).roundToInt(),
+        durationSeconds = 0,
+        answersJson = Json.encodeToString(ExamAnswersSnapshot(objective = clean)),
+        completedAt = now
+    )
+}
+
+internal fun buildSkillListeningAttempt(
+    paper: ExamPaper,
+    answers: Map<Int, String>,
+    now: Long = System.currentTimeMillis()
+): ExamAttemptEntity? {
+    val validByNo = paper.listening.allQuestions.associateBy { it.no }
+    val clean = buildMap<Int, String> {
+        for ((no, raw) in answers) {
+            val q = validByNo[no] ?: continue
+            val chosen = raw.trim().uppercase()
+            if (chosen.length == 1 && q.options.any { it.key.equals(chosen, ignoreCase = true) }) {
+                put(no, chosen)
+            }
+        }
+    }
+    if (clean.isEmpty()) return null
+    val scored = scoreExam(paper, ExamMode.LISTENING, clean)
+    return ExamAttemptEntity(
+        paperId = paper.id,
+        paperTitle = paper.title,
+        level = paper.examLevel,
+        mode = ExamMode.LISTENING.name,
+        correctCount = scored.correctCount,
+        totalCount = scored.totalCount,
+        estimatedScore = scored.estimatedScore,
+        maxScore = scored.maxScore,
+        durationSeconds = 0,
+        answersJson = Json.encodeToString(ExamAnswersSnapshot(objective = clean)),
+        completedAt = now
+    )
+}
 
 private data class ReadingPassageEntry(
     val paper: ExamPaper,
@@ -147,7 +217,7 @@ internal fun Segment(labels: List<String>, selected: Int, select: (Int) -> Unit)
                 colors = SegmentedButtonDefaults.colors(
                     activeContainerColor = SoftAccent, activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     activeBorderColor = AccentColor.copy(alpha = .45f), inactiveBorderColor = Muted.copy(alpha = .30f),
-                    inactiveContentColor = Muted, inactiveContainerColor = Color.White
+                    inactiveContentColor = Muted, inactiveContainerColor = CardSurface
                 )
             ) {
                 Text(
@@ -182,7 +252,9 @@ fun SkillsScreen(
     onResetListeningRandom: () -> Unit = {},
     onMarkReadingDone: (String) -> Unit = {},
     onMarkListeningDone: (String) -> Unit = {},
-    onMarkLessonDone: (Int) -> Unit = {}
+    onMarkLessonDone: (Int) -> Unit = {},
+    onSaveSkillAttempt: (ExamAttemptEntity) -> Unit = {},
+    openReview: () -> Unit = {}
 ) {
     var mode by rememberSaveable { mutableIntStateOf(0) } // 0: 真题阅读精读, 1: 真题听力精听, 2: 入门示例
     var papers by remember(state.level) { mutableStateOf<List<ExamPaper>?>(null) }
@@ -201,26 +273,28 @@ fun SkillsScreen(
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
             Row(
-                Modifier.fillMaxWidth().padding(top = 6.dp),
+                Modifier.fillMaxWidth().padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("听说读写", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Heading("听说读写")
                 FilledTonalButton(
                     onClick = withFeedback { player.stop(); write() },
-                    contentPadding = PaddingValues(horizontal = 14.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                 ) {
-                    Icon(Glyphs.Pencil, null, Modifier.size(17.dp))
+                    Icon(Glyphs.Pencil, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("写作/翻译练手", fontWeight = FontWeight.SemiBold)
                 }
             }
             Row(
-                Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(SoftAccent.copy(alpha = .72f))
+                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp)
+                    .clip(RoundedCornerShape(AppTokens.InnerRadius))
+                    .background(SoftAccent.copy(alpha = .76f))
+                    .border(1.dp, AccentColor.copy(alpha = 0.22f), RoundedCornerShape(AppTokens.InnerRadius))
                     .clickable(onClick = withFeedback { player.stop(); openExam() })
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
@@ -257,7 +331,9 @@ fun SkillsScreen(
                 bookmarkWord = bookmarkWord,
                 openExamPaper = openExamPaper,
                 onResetRandom = onResetReadingRandom,
-                onMarkReadingDone = onMarkReadingDone
+                onMarkReadingDone = onMarkReadingDone,
+                onSaveSkillAttempt = onSaveSkillAttempt,
+                openReview = openReview
             )
             1 -> RealListeningSkillTab(
                 aiConfig = aiConfig, openAiSettings = openAiSettings,
@@ -267,7 +343,9 @@ fun SkillsScreen(
                 loading = papers == null,
                 openExamPaper = openExamPaper,
                 onResetRandom = onResetListeningRandom,
-                onMarkListeningDone = onMarkListeningDone
+                onMarkListeningDone = onMarkListeningDone,
+                onSaveSkillAttempt = onSaveSkillAttempt,
+                openReview = openReview
             )
             else -> StarterLessonsTab(
                 modifier = body,
@@ -300,7 +378,9 @@ private fun RealReadingSkillTab(
     bookmarkWord: (Long) -> Unit,
     openExamPaper: (String, ExamMode) -> Unit,
     onResetRandom: () -> Unit,
-    onMarkReadingDone: (String) -> Unit
+    onMarkReadingDone: (String) -> Unit,
+    onSaveSkillAttempt: (ExamAttemptEntity) -> Unit,
+    openReview: () -> Unit
 ) {
     if (loading) {
         Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -384,7 +464,7 @@ private fun RealReadingSkillTab(
                 Surface(
                     onClick = withFeedback { showPicker = true },
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    color = CardSurface,
                     modifier = Modifier.weight(1f).heightIn(min = 34.dp).testTag("skillReadingPicker")
                 ) {
                     Row(
@@ -432,6 +512,7 @@ private fun RealReadingSkillTab(
         ) {
             if (submitted) {
                 item(key = "score-${entry.key}") {
+                    val wrongAnswered = qs.count { !answers[it.no].isNullOrBlank() && !answers[it.no].equals(it.answer, ignoreCase = true) }
                     Panel {
                         Text(
                             if (countedAsDone) "本篇核对完成 · 已记入已完成" else "仅预览解析 · 未作答不计入已完成",
@@ -446,6 +527,14 @@ private fun RealReadingSkillTab(
                             fontWeight = FontWeight.ExtraBold,
                             color = AccentColor
                         )
+                        if (countedAsDone && wrongAnswered > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "已将 $wrongAnswered 道答错题自动同步至全局「错题本」",
+                                color = Muted,
+                                fontSize = 12.5.sp
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
@@ -456,10 +545,17 @@ private fun RealReadingSkillTab(
                                 },
                                 modifier = Modifier.weight(1f)
                             ) { Text("重做本篇", fontSize = 12.5.sp) }
-                            FilledTonalButton(
-                                onClick = withFeedback { openExamPaper(entry.paper.id, ExamMode.CAREFUL) },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("做整套阅读", fontSize = 12.5.sp) }
+                            if (countedAsDone && wrongAnswered > 0) {
+                                FilledTonalButton(
+                                    onClick = withFeedback(openReview),
+                                    modifier = Modifier.weight(1f).testTag("skillReadingOpenReview")
+                                ) { Text("去错题本", fontSize = 12.5.sp) }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = withFeedback { openExamPaper(entry.paper.id, ExamMode.CAREFUL) },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("做整套阅读", fontSize = 12.5.sp) }
+                            }
                         }
                     }
                 }
@@ -527,6 +623,7 @@ private fun RealReadingSkillTab(
                                     submitted = true
                                     countedAsDone = true
                                     onMarkReadingDone(entry.paper.id)
+                                    buildSkillReadingAttempt(entry.paper, entry.passage, answers)?.let(onSaveSkillAttempt)
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("skillReadingSubmit"),
@@ -576,7 +673,7 @@ private fun RealReadingSkillTab(
                         Row(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (current) SoftAccent else Color(0xFFFAF8FA))
+                                .background(if (current) SoftAccent else CardSubtle)
                                 .clickable(onClick = withFeedback {
                                     selectedIdx = idx
                                     showPicker = false
@@ -649,7 +746,9 @@ private fun RealListeningSkillTab(
     loading: Boolean,
     openExamPaper: (String, ExamMode) -> Unit,
     onResetRandom: () -> Unit,
-    onMarkListeningDone: (String) -> Unit
+    onMarkListeningDone: (String) -> Unit,
+    onSaveSkillAttempt: (ExamAttemptEntity) -> Unit,
+    openReview: () -> Unit
 ) {
     if (loading) {
         Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -677,6 +776,9 @@ private fun RealListeningSkillTab(
     val paper = listeningPapers[safeIdx]
     val context = LocalContext.current
     val audioPlayer = remember(paper.id) { ExamAudioPlayer(context) }
+    LaunchedEffect(paper.listening.audioUrl) {
+        audioPlayer.refreshCacheStatus(paper.listening.audioUrl)
+    }
     val audioState by audioPlayer.state.collectAsStateWithLifecycle()
     DisposableEffect(audioPlayer) {
         onDispose { audioPlayer.release() }
@@ -744,7 +846,7 @@ private fun RealListeningSkillTab(
                 Surface(
                     onClick = withFeedback { showPicker = true },
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    color = CardSurface,
                     modifier = Modifier.weight(1f).heightIn(min = 34.dp).testTag("skillListeningPicker")
                 ) {
                     Row(
@@ -786,10 +888,11 @@ private fun RealListeningSkillTab(
 
         // Sticky Real Audio Player Card with 3-tier Denoise
         Surface(
-            color = Color.White,
-            shadowElevation = 2.dp,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+            color = CardSurface,
+            shadowElevation = if (LocalDark.current) 0.dp else 0.75.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+            shape = RoundedCornerShape(AppTokens.CardRadius),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -824,7 +927,8 @@ private fun RealListeningSkillTab(
                         )
                         val posText = formatDuration(audioState.positionMs / 1000)
                         val durText = if (audioState.durationMs > 0) formatDuration(audioState.durationMs / 1000) else "--:--"
-                        Text("$posText / $durText · 共 ${allQs.size} 题", color = Muted, fontSize = 11.5.sp)
+                        val cacheLabel = if (audioState.isOfflineCached) "已离线缓存" else "在线原声"
+                        Text("$posText / $durText · 共 ${allQs.size} 题 · $cacheLabel", color = Muted, fontSize = 11.5.sp)
                     }
                     Box {
                         var expanded by remember { mutableStateOf(false) }
@@ -872,6 +976,7 @@ private fun RealListeningSkillTab(
         ) {
             if (submitted && result != null) {
                 item(key = "lscore-${paper.id}") {
+                    val wrongAnswered = allQs.count { !answers[it.no].isNullOrBlank() && !answers[it.no].equals(it.answer, ignoreCase = true) }
                     Panel {
                         Text(
                             if (countedAsDone) "本套听力核对完成 · 已记入已完成" else "仅预览解析 · 未作答不计入已完成",
@@ -886,6 +991,14 @@ private fun RealListeningSkillTab(
                             fontWeight = FontWeight.ExtraBold,
                             color = AccentColor
                         )
+                        if (countedAsDone && wrongAnswered > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "已将 $wrongAnswered 道答错题自动同步至全局「错题本」",
+                                color = Muted,
+                                fontSize = 12.5.sp
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
@@ -901,6 +1014,12 @@ private fun RealListeningSkillTab(
                                     onlyWrong = false
                                 }
                             ) { Text("重做本套", fontSize = 12.sp) }
+                            if (countedAsDone && wrongAnswered > 0) {
+                                FilledTonalButton(
+                                    onClick = withFeedback { audioPlayer.pause(); openReview() },
+                                    modifier = Modifier.testTag("skillListeningOpenReview")
+                                ) { Text("去错题本", fontSize = 12.sp) }
+                            }
                         }
                     }
                 }
@@ -971,6 +1090,7 @@ private fun RealListeningSkillTab(
                                     submitted = true
                                     countedAsDone = true
                                     onMarkListeningDone(paper.id)
+                                    buildSkillListeningAttempt(paper, answers)?.let(onSaveSkillAttempt)
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("skillListeningSubmit"),
@@ -1018,7 +1138,7 @@ private fun RealListeningSkillTab(
                         Row(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (current) SoftAccent else Color(0xFFFAF8FA))
+                                .background(if (current) SoftAccent else CardSubtle)
                                 .clickable(onClick = withFeedback {
                                     audioPlayer.pause()
                                     selectedIdx = idx
@@ -1090,7 +1210,7 @@ private fun SkillChoiceCard(
                     submitted && isAnswer -> skillCorrectBg
                     submitted && isSelected && !isAnswer -> skillWrongBg
                     isSelected -> SoftAccent
-                    else -> Color(0xFFFAF8FA)
+                    else -> CardSubtle
                 }
                 val ink = when {
                     submitted && isAnswer -> skillCorrectInk
@@ -1116,7 +1236,7 @@ private fun SkillChoiceCard(
                 ) {
                     Box(
                         Modifier.size(26.dp).background(
-                            if (isSelected || (submitted && isAnswer)) Color.White else SoftAccent,
+                            if (isSelected || (submitted && isAnswer)) CardSurface else SoftAccent,
                             CircleShape
                         ),
                         contentAlignment = Alignment.Center
@@ -1236,7 +1356,7 @@ private fun StarterLessonsTab(
                         modifier = Modifier.weight(1f),
                         border = null,
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color.White,
+                            selectedContainerColor = CardSurface,
                             selectedLabelColor = AccentColor,
                             labelColor = Muted
                         ),
@@ -1264,7 +1384,7 @@ private fun StarterLessonsTab(
                     item {
                         Column(
                             Modifier.fillMaxWidth()
-                                .background(Color.White, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                                .background(CardSurface, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
                                 .padding(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 10.dp)
                         ) {
                             Text("入门示例精读   ·   点词查义 & 长难句拆解", fontSize = 13.sp, color = AccentColor, fontWeight = FontWeight.Bold)
@@ -1277,7 +1397,7 @@ private fun StarterLessonsTab(
                         val radius = if (last) 22.dp else 0.dp
                         Box(
                             Modifier.fillMaxWidth()
-                                .background(Color.White, RoundedCornerShape(bottomStart = radius, bottomEnd = radius))
+                                .background(CardSurface, RoundedCornerShape(bottomStart = radius, bottomEnd = radius))
                                 .padding(horizontal = 6.dp)
                                 .padding(bottom = if (last) 16.dp else 0.dp)
                         ) {
@@ -1402,7 +1522,7 @@ private fun SkillWordSheet(
     ModalBottomSheet(
         onDismissRequest = close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color.White
+        containerColor = CardSurface
     ) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)

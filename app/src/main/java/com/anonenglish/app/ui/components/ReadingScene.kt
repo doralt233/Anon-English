@@ -18,14 +18,34 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.anonenglish.app.R
+import com.anonenglish.app.ui.theme.LocalDark
 import com.anonenglish.app.ui.theme.LocalPink
 
 @Composable
 fun ReadingScene(modifier: Modifier, compact: Boolean) {
     val pink = LocalPink.current
-    val ink = if (pink) Color(0xFFEA669A) else Color(0xFF21B8A0)
-    val paper = if (pink) Color(0xFFFFE7F0) else Color(0xFFE0FAF1)
-    val edge = if (pink) Color(0xFFFFB9D1) else Color(0xFF94E7D2)
+    val dark = LocalDark.current
+    val ink = when {
+        dark && pink -> Color(0xFFF38DB8)
+        dark -> Color(0xFF5ADBC4)
+        pink -> Color(0xFFEA669A)
+        else -> Color(0xFF21B8A0)
+    }
+    val paper = when {
+        dark && pink -> Color(0xFF2E1A26)
+        dark -> Color(0xFF152A27)
+        pink -> Color(0xFFFFE7F0)
+        else -> Color(0xFFE0FAF1)
+    }
+    val edge = when {
+        dark && pink -> Color(0xFF532A41)
+        dark -> Color(0xFF234A43)
+        pink -> Color(0xFFFFB9D1)
+        else -> Color(0xFF94E7D2)
+    }
+    val glowAlpha = if (dark) .14f else .43f
+    val staffAlpha = if (dark) .32f else .78f
+    val dotAlpha = if (dark) .38f else .72f
     val app = LocalContext.current.applicationContext
     val portrait = remember(app) {
         BitmapPainter((app as? com.anonenglish.app.AnonApplication)?.portrait ?:
@@ -48,8 +68,8 @@ fun ReadingScene(modifier: Modifier, compact: Boolean) {
             }
             onDrawBehind {
                 drawRect(bgBrush)
-                drawCircle(Color.White.copy(.43f), h * .68f, Offset(w * .76f, h * .65f))
-                staffPaths.forEach { drawPath(it, Color.White.copy(.78f), style = staffStroke) }
+                drawCircle(Color.White.copy(glowAlpha), h * .68f, Offset(w * .76f, h * .65f))
+                staffPaths.forEach { drawPath(it, Color.White.copy(staffAlpha), style = staffStroke) }
             }
         })
         Image(portrait, null,
@@ -85,7 +105,7 @@ fun ReadingScene(modifier: Modifier, compact: Boolean) {
                 // Soften the book only. Do not fade out the eyes or hair.
                 drawRect(fadeBrush, topLeft = Offset(0f, h * .73f), size = Size(w, h * .27f))
                 drawPath(wavePath, ink.copy(.13f))
-                dots.forEach { drawCircle(Color.White.copy(.72f), dotRadius, it) }
+                dots.forEach { drawCircle(Color.White.copy(dotAlpha), dotRadius, it) }
                 note(Offset(w * .47f, h * .31f), unit * .125f, ink.copy(.83f))
                 note(Offset(w * .945f, h * .21f), unit * .092f, Color.White)
                 sparkles.forEach { (p, c) -> drawPath(p, c) }

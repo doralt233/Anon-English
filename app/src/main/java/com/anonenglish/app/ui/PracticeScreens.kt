@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,30 +30,14 @@ fun ProfileScreen(
     state: StudyState,
     speak: (String) -> Unit,
     remove: (Long) -> Unit,
-    style: Style,
-    changeStyle: (Style) -> Unit,
-    accent: Accent,
-    changeAccent: (Accent) -> Unit,
-    dailyGoal: Int = state.dailyGoal,
-    changeDailyGoal: (Int) -> Unit = {},
-    aiConfig: AiConfig = AiConfig(),
-    openAiSettings: () -> Unit = {},
-    replayTutorial: () -> Unit = {},
-    library: () -> Unit = {},
+    openSettings: () -> Unit = {},
     calendar: () -> Unit = {},
     review: () -> Unit = {},
     openExam: () -> Unit = {},
     openAdaptivePlan: () -> Unit = {},
     openPlacement: () -> Unit = {},
     openPhotoLookup: () -> Unit = {},
-    onBulkImport: (List<Pair<String, String>>, String?) -> Unit = { _, _ -> },
-    speech: EnglishSpeech? = null,
-    setRandomOrderEnabled: (Boolean) -> Unit = {},
-    resetRandomPool: (RandomPoolKind) -> Unit = {},
-    resetAllRandomPools: () -> Unit = {},
-    updateState: com.anonenglish.app.updater.UpdateUiState? = null,
-    onCheckUpdate: () -> Unit = {},
-    onToggleAutoCheckUpdate: (Boolean) -> Unit = {}
+    onBulkImport: (List<Pair<String, String>>, String?) -> Unit = { _, _ -> }
 ) {
     val lib = LocalLibrary.current
     val groupTags by remember(state.level) { lib.wordGroupTags(state.level) }.collectAsStateWithLifecycle(emptyList())
@@ -63,7 +48,6 @@ fun ProfileScreen(
         groupTags.map { it.groupName }.distinct().sorted()
     }
 
-    var settings by rememberSaveable { mutableStateOf(false) }
     var selectedGroup by rememberSaveable { mutableStateOf("全部") }
     var editingGroupWord by remember { mutableStateOf<WordEntity?>(null) }
     var showBulkImport by remember { mutableStateOf(false) }
@@ -75,29 +59,6 @@ fun ProfileScreen(
             "未分组" -> state.mistakes.filter { groupsByWord[it.word.id].isNullOrEmpty() }
             else -> state.mistakes.filter { selectedGroup in groupsByWord[it.word.id].orEmpty() }
         }
-    }
-
-    if (settings) {
-        SettingsDialog(
-            style = style,
-            changeStyle = changeStyle,
-            accent = accent,
-            changeAccent = changeAccent,
-            dailyGoal = dailyGoal,
-            changeDailyGoal = changeDailyGoal,
-            aiConfig = aiConfig,
-            openAiSettings = openAiSettings,
-            openLibrary = library,
-            replayTutorial = replayTutorial,
-            speech = speech,
-            state = state,
-            setRandomOrderEnabled = setRandomOrderEnabled,
-            resetRandomPool = resetRandomPool,
-            resetAllRandomPools = resetAllRandomPools,
-            updateState = updateState,
-            onCheckUpdate = onCheckUpdate,
-            onToggleAutoCheckUpdate = onToggleAutoCheckUpdate
-        ) { settings = false }
     }
 
     var removing by remember { mutableStateOf<WordEntity?>(null) }
@@ -113,44 +74,69 @@ fun ProfileScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Heading("我的")
-                TextButton(onClick = withFeedback { settings = true }) {
-                    Text("设置", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                FilledTonalButton(
+                    onClick = withFeedback(openSettings),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Icon(Glyphs.Sliders, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("设置", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
             }
             Spacer(Modifier.height(16.dp))
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Glyphs.Calendar, null, tint = AccentColor)
+                    Box(
+                        Modifier.size(36.dp).background(SoftAccent, RoundedCornerShape(11.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Glyphs.Calendar, null, Modifier.size(19.dp), tint = AccentColor)
+                    }
                     Spacer(Modifier.width(10.dp))
-                    Subheading(if (state.checkedIn) "今日已打卡" else "今日还未打卡")
+                    Column(Modifier.weight(1f)) {
+                        Subheading(if (state.checkedIn) "今日已打卡" else "今日还未打卡")
+                        Text("完成任一级的当日词组，每天记一次。", color = Muted, fontSize = 12.5.sp)
+                    }
                 }
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    "连续 ${state.streakDays} 天　累计 ${state.checkIns.size} 天",
-                    fontSize = 18.sp,
-                    color = AccentColor,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(8.dp))
-                Text("完成任一级的当日词组，每天记一次。", color = Muted, fontSize = 14.sp)
+                Spacer(Modifier.height(14.dp))
+                SubCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+                    Text(
+                        "连续 ${state.streakDays} 天　累计 ${state.checkIns.size} 天",
+                        fontSize = 17.5.sp,
+                        color = AccentColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = withFeedback(calendar), modifier = Modifier.weight(1f)) { Text("学习日历") }
-                    FilledTonalButton(onClick = withFeedback(review), modifier = Modifier.weight(1f)) { Text("错题本") }
+                    FilledTonalButton(
+                        onClick = withFeedback(calendar),
+                        shape = RoundedCornerShape(AppTokens.InnerRadius),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                    ) { Text("学习日历", fontWeight = FontWeight.SemiBold) }
+                    FilledTonalButton(
+                        onClick = withFeedback(review),
+                        shape = RoundedCornerShape(AppTokens.InnerRadius),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                    ) { Text("错题本", fontWeight = FontWeight.SemiBold) }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = withFeedback(openAdaptivePlan),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f).testTag("openAdaptivePlan"),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                     ) { Text("备考计划", fontSize = 13.sp) }
                     OutlinedButton(
                         onClick = withFeedback(openPlacement),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f).testTag("openPlacement"),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                     ) { Text("摸底自测", fontSize = 13.sp) }
                     OutlinedButton(
                         onClick = withFeedback(openPhotoLookup),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f).testTag("openPhotoLookup"),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                     ) { Text("选图取词", fontSize = 13.sp) }

@@ -123,7 +123,7 @@ internal fun VocabBulkImportDialog(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = RoundedCornerShape(22.dp),
-            color = Color.White,
+            color = CardSurface,
             border = BorderStroke(1.dp, Line),
             modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 560.dp).heightIn(max = 660.dp).testTag("bulkImportDialog")
         ) {
@@ -191,12 +191,12 @@ internal fun VocabBulkImportDialog(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             preview.candidates.take(40).forEach { c ->
                                 val (tagText, tagBg, tagInk) = when (c.status) {
-                                    ImportMatchStatus.IN_CATALOG -> Triple("词库", Color(0xFFE7F7EF), Color(0xFF1F7A54))
+                                    ImportMatchStatus.IN_CATALOG -> Triple("词库", SuccessBg, SuccessInk)
                                     ImportMatchStatus.ALREADY_IN_NOTEBOOK -> Triple("已有", Track, Muted)
                                     ImportMatchStatus.UNLISTED -> Triple("未收录", SoftAccent, AccentColor)
                                 }
                                 Row(
-                                    Modifier.fillMaxWidth().background(Color(0xFFFAF9FB), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+                                    Modifier.fillMaxWidth().background(CardSubtle, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
@@ -284,7 +284,7 @@ internal fun DictationPdfDialog(
                     Surface(
                         onClick = withFeedback { mode = m },
                         shape = RoundedCornerShape(12.dp),
-                        color = if (selected) SoftAccent else Color(0xFFF7F7FA),
+                        color = if (selected) SoftAccent else CardSubtle,
                         border = BorderStroke(1.dp, if (selected) AccentColor else Line),
                         modifier = Modifier.fillMaxWidth()
                     ) {

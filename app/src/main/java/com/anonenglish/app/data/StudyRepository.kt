@@ -32,6 +32,8 @@ interface StudyRepository {
     fun checkIns(): Flow<List<Long>>
     fun style(): Style
     fun style(style: Style)
+    fun themeMode(): ThemeMode
+    fun themeMode(mode: ThemeMode)
     fun accent(): Accent
     fun accent(accent: Accent)
     fun dailyGoal(): Int
@@ -189,6 +191,10 @@ class RoomStudyRepository(
     override fun checkIns() = dao.observeCheckIns()
     override fun style() = if (preferences.getString("style", null) == "MINT") Style.MINT else Style.PINK
     override fun style(style: Style) { preferences.edit().putString("style", style.name).apply() }
+    override fun themeMode(): ThemeMode = ThemeMode.entries.firstOrNull {
+        it.name == preferences.getString("theme_mode", null)
+    } ?: ThemeMode.SYSTEM
+    override fun themeMode(mode: ThemeMode) { preferences.edit().putString("theme_mode", mode.name).apply() }
     override fun accent() = if (preferences.getString("accent", null) == "UK") Accent.UK else Accent.US
     override fun accent(accent: Accent) { preferences.edit().putString("accent", accent.name).apply() }
     override fun dailyGoal(): Int = preferences.getInt("daily_goal", DAILY_GOAL).coerceIn(MIN_DAILY_GOAL, MAX_DAILY_GOAL)

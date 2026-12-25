@@ -17,6 +17,54 @@ data class ReviewMark(@PrimaryKey val item: String, val day: Long, val solved: B
 
 data class DayStats(val day: Long, val total: Int, val known: Int)
 
+data class BackupOptions(
+    val includeSkillDrafts: Boolean = true,
+    val includePreferences: Boolean = true,
+    val includeAiNonSecret: Boolean = true
+)
+
+@Serializable
+data class PreferencesBackup(
+    val style: String? = null,
+    val themeMode: String? = null,
+    val accent: String? = null,
+    val dailyGoal: Int? = null,
+    val readingFace: Int? = null,
+    val readingInk: Int? = null,
+    val readingSize: Int? = null,
+    val customCountdownFace: Boolean? = null,
+    val anonCompanionEnabled: Boolean? = null,
+    val randomOrderEnabled: Boolean? = null,
+    val onlinePronunciation: Boolean? = null,
+    val voiceSourceId: String? = null,
+    val voiceAutoFallback: Boolean? = null,
+    val customVoiceSources: List<CustomVoiceSource> = emptyList()
+)
+
+@Serializable
+data class AiNonSecretBackup(
+    val customProviders: List<CustomAiProvider> = emptyList(),
+    val customModels: Map<String, List<CustomAiModel>> = emptyMap(),
+    val hiddenModels: Set<String> = emptySet(),
+    val modelOverrides: Map<String, ModelParamOverride> = emptyMap(),
+    val reasoningMode: AiReasoningMode? = null,
+    val explainMaxTokens: Int? = null,
+    val gradeMaxTokens: Int? = null,
+    val autoContinueOnTruncate: Boolean? = null,
+    val defaultTemperature: Double? = null,
+    val defaultTopP: Double? = null,
+    val includeRubric: Boolean? = null,
+    val includeReference: Boolean? = null,
+    val includeExplainPassage: Boolean? = null,
+    val includeExplainWrongParagraph: Boolean? = null,
+    val includeExplainHint: Boolean? = null,
+    val includeExplainUserAnswer: Boolean? = null,
+    val customGradeInstruction: String? = null,
+    val customExplainInstruction: String? = null,
+    val coaches: Set<String> = emptySet(),
+    val coachNote: String? = null
+)
+
 @Serializable
 data class Archive(
     val format: String, val extraWords: List<WordEntity>, val progress: List<StudyProgressEntity>,
@@ -25,7 +73,10 @@ data class Archive(
     val referenced: List<ExistingWordKey> = emptyList(),
     val skippedWords: List<SkippedWordEntity> = emptyList(),
     val mistakeReasons: List<MistakeReasonEntity> = emptyList(),
-    val wordGroupTags: List<WordGroupTagEntity> = emptyList()
+    val wordGroupTags: List<WordGroupTagEntity> = emptyList(),
+    val skillDrafts: Map<String, String> = emptyMap(),
+    val preferencesBackup: PreferencesBackup? = null,
+    val aiNonSecretBackup: AiNonSecretBackup? = null
 ) {
     fun validate() {
         require(format == FORMAT)
@@ -35,6 +86,27 @@ data class Archive(
         require(skippedWords.all { it.skippedAt >= 0L })
         require(mistakeReasons.all { it.recordKey.isNotBlank() && it.createdAt >= 0L })
         require(wordGroupTags.all { it.groupName.isNotBlank() && it.updatedAt >= 0L })
+        require(skillDrafts.size <= 500 && skillDrafts.all { (k, v) ->
+            com.anonenglish.app.data.SkillDrafts.isValidDraftKey(k) && v.length <= 8192
+        })
+        preferencesBackup?.let { pref ->
+            pref.style?.let { Style.valueOf(it) }
+            pref.themeMode?.let { ThemeMode.valueOf(it) }
+            pref.accent?.let { Accent.valueOf(it) }
+            pref.dailyGoal?.let { require(it in MIN_DAILY_GOAL..MAX_DAILY_GOAL) }
+            pref.readingSize?.let { require(it in 85..130) }
+            require(pref.customVoiceSources.size <= 12 && pref.customVoiceSources.all { src ->
+                src.id.isNotBlank() && validateVoiceUrlTemplate(src.usUrlTemplate) &&
+                    (src.ukUrlTemplate.isBlank() || validateVoiceUrlTemplate(src.ukUrlTemplate))
+            })
+        }
+        aiNonSecretBackup?.let { ai ->
+            require(ai.customProviders.size <= 30)
+            require(ai.customModels.size <= 60)
+            require((ai.customGradeInstruction?.length ?: 0) <= 4000)
+            require((ai.customExplainInstruction?.length ?: 0) <= 4000)
+            require((ai.coachNote?.length ?: 0) <= 400)
+        }
         fun checkPaper(id: String, mode: String, payload: String) {
             require(id.matches(Regex("cet[46]-[0-9]{6}-[123]")))
             ExamMode.valueOf(mode)

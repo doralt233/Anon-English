@@ -107,7 +107,7 @@ private fun RootFamilyCard(
     Surface(
         onClick = withFeedback(onToggle),
         shape = RoundedCornerShape(18.dp),
-        color = Color.White,
+        color = CardSurface,
         border = BorderStroke(1.dp, if (expanded) AccentColor.copy(alpha = 0.45f) else Line),
         modifier = Modifier.fillMaxWidth().testTag("rootCard_${family.id}")
     ) {
@@ -146,7 +146,7 @@ private fun RootFamilyCard(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFFFAF9FB), RoundedCornerShape(12.dp))
+                            .background(CardSubtle, RoundedCornerShape(12.dp))
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

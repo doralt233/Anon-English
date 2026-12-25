@@ -159,8 +159,8 @@ private fun ColumnScope.Editor(
                 shape = RoundedCornerShape(18.dp),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences,
                     keyboardType = KeyboardType.Text),
-                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Color.White,
-                    unfocusedContainerColor = Color.White, unfocusedBorderColor = Muted.copy(alpha = .45f)),
+                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = CardSurface,
+                    unfocusedContainerColor = CardSurface, unfocusedBorderColor = Muted.copy(alpha = .45f)),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 28.sp))
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -185,7 +185,7 @@ private fun ColumnScope.Editor(
         }
     }
     // A non-scrolling action bar above the consumed IME/navigation insets.
-    Surface(color = Color.White, shadowElevation = 4.dp) {
+    Surface(color = CardSurface, shadowElevation = if (LocalDark.current) 0.dp else 4.dp) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
             val error = when {
                 state.draft.length > MAX_DRAFT -> "请缩短至 $MAX_DRAFT 个字符以内。"
@@ -301,14 +301,14 @@ private fun ColumnScope.Report(prompt: Prompt, result: ReviewReport, mock: Boole
 @Composable
 private fun Comparison(change: Correction, label: String) {
     Panel {
-        Text(label, color = Color(0xFF9E3543), fontSize = 14.sp)
+        Text(label, color = DangerInk, fontSize = 14.sp)
         Text(change.original, Modifier.padding(top = 4.dp).fillMaxWidth()
-            .background(Color(0xFFFFEAEC), RoundedCornerShape(12.dp)).padding(12.dp),
-            color = Color(0xFF852735), textDecoration = TextDecoration.LineThrough, lineHeight = 24.sp)
-        Text("修正句", Modifier.padding(top = 12.dp), color = Color(0xFF136949), fontSize = 14.sp)
+            .background(DangerBg, RoundedCornerShape(12.dp)).padding(12.dp),
+            color = DangerInk, textDecoration = TextDecoration.LineThrough, lineHeight = 24.sp)
+        Text("修正句", Modifier.padding(top = 12.dp), color = SuccessInk, fontSize = 14.sp)
         Text(change.corrected, Modifier.padding(top = 4.dp).fillMaxWidth()
-            .background(Color(0xFFE1F7EC), RoundedCornerShape(12.dp)).padding(12.dp),
-            color = Color(0xFF145C43), lineHeight = 24.sp)
+            .background(SuccessBg, RoundedCornerShape(12.dp)).padding(12.dp),
+            color = SuccessInk, lineHeight = 24.sp)
         Text(change.reason, Modifier.padding(top = 12.dp), color = Muted, lineHeight = 23.sp)
     }
 }

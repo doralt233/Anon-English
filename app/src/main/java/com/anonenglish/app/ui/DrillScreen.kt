@@ -37,8 +37,8 @@ import com.anonenglish.app.ui.theme.*
 import com.anonenglish.app.viewmodel.DrillViewModel
 import com.anonenglish.app.viewmodel.StudyState
 
-private val rightInk = Color(0xFF096847)
-private val wrongInk = Color(0xFFA53142)
+private val rightInk: Color @Composable get() = SuccessInk
+private val wrongInk: Color @Composable get() = DangerInk
 
 @Composable
 fun DrillScreen(
@@ -190,8 +190,8 @@ fun DrillScreen(
                                 placeholder = { Text("输入英文单词") },
                                 modifier = Modifier.fillMaxWidth().testTag("spelling"),
                                 shape = RoundedCornerShape(18.dp),
-                                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Color.White,
-                                    unfocusedContainerColor = Color.White),
+                                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = CardSurface,
+                                    unfocusedContainerColor = CardSurface),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii,
                                     autoCorrectEnabled = false, imeAction = ImeAction.Done),
                                 keyboardActions = KeyboardActions(onDone = {
@@ -272,12 +272,12 @@ private fun Choice(i: Int, option: WordPair, s: DrillState, enabled: Boolean, se
     val correct = s.response != null && option == s.current?.target
     val wrong = !correct && s.response == option.english
     val ink = when { correct -> rightInk; wrong -> wrongInk; else -> MaterialTheme.colorScheme.onSurface }
-    val fill = when { correct -> Color(0xFFE0F7EB); wrong -> Color(0xFFFFE5EB); else -> Color.White }
+    val fill = when { correct -> SuccessBg; wrong -> DangerBg; else -> CardSurface }
     Surface(onClick = withFeedback(select), enabled = enabled, shape = RoundedCornerShape(18.dp),
         color = fill, contentColor = ink, modifier = Modifier.fillMaxWidth().testTag("option$i")) {
         Row(Modifier.heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(32.dp).background(if (correct || wrong) Color.White else SoftAccent, CircleShape),
+            Box(Modifier.size(32.dp).background(if (correct || wrong) CardSurface else SoftAccent, CircleShape),
                 contentAlignment = Alignment.Center) {
                 Text(('A' + i).toString(), color = if (correct || wrong) ink else AccentColor, fontWeight = FontWeight.Bold)
             }

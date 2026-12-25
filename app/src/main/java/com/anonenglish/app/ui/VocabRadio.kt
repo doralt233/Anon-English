@@ -97,7 +97,7 @@ class VocabRadio : Service() {
                 consecutiveEnglishFails++
                 val stopThreshold = minOf(3, queue.words.size)
                 if (consecutiveEnglishFails >= stopThreshold) {
-                    finish("没有可用读音，请在设置中检查系统语音或开启内置美音")
+                    finish("没有可用读音，请在设置中检查系统语音或开启联网缓存发音")
                     return@start
                 }
             }

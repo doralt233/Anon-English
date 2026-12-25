@@ -234,7 +234,7 @@ fun PlacementScreen(
                         }
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFFF6F6FA),
+                            color = CardSubtle,
                             modifier = Modifier.weight(1f)
                         ) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -287,9 +287,9 @@ fun PlacementScreen(
                             else -> "答错"
                         }
                         val statusColor = when (ans) {
-                            q.answerIndex -> Color(0xFF1F7A54)
+                            q.answerIndex -> SuccessInk
                             PLACEMENT_UNSURE -> Muted
-                            else -> Color(0xFFB3382A)
+                            else -> DangerInk
                         }
                         HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Line)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

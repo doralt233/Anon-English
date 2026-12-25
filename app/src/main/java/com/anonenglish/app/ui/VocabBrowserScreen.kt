@@ -89,23 +89,15 @@ fun VocabBrowserScreen(
         Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = withFeedback(back)) {
-                    Icon(Glyphs.Arrow, "返回背单词", Modifier.rotate(180f))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("${state.level.title}完整词库", fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                    val skipNote = if (state.skippedWordCount > 0) " · 已跳过 ${state.skippedWordCount}" else ""
-                    Text(
-                        "共 ${state.activeWordCount} 词 · 已学 ${state.learnedWordCount} · 掌握 ${state.masteredWordCount}$skipNote",
-                        color = Muted, fontSize = 13.sp
-                    )
-                }
-            }
+        val skipNote = if (state.skippedWordCount > 0) " · 已跳过 ${state.skippedWordCount}" else ""
+        AppTopBar(
+            title = "${state.level.title}完整词库",
+            subtitle = "共 ${state.activeWordCount} 词 · 已学 ${state.learnedWordCount} · 掌握 ${state.masteredWordCount}$skipNote",
+            backLabel = "返回背单词",
+            maxWidth = 640.dp,
+            back = back
+        )
+        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
 
             OutlinedTextField(
                 value = query,
@@ -122,8 +114,8 @@ fun VocabBrowserScreen(
                 modifier = Modifier.fillMaxWidth().testTag("vocabSearch"),
                 shape = RoundedCornerShape(18.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Color.White,
-                    unfocusedContainerColor = Color.White,
+                    focusedContainerColor = CardSurface,
+                    unfocusedContainerColor = CardSurface,
                     unfocusedBorderColor = Line
                 )
             )
@@ -143,7 +135,7 @@ fun VocabBrowserScreen(
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = SoftAccent,
                             selectedLabelColor = AccentColor,
-                            containerColor = Color.White,
+                            containerColor = CardSurface,
                             labelColor = Muted
                         ),
                         label = {
@@ -244,7 +236,7 @@ private fun VocabItemCard(
     }
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = Color.White,
+        color = CardSurface,
         border = BorderStroke(1.dp, Line),
         modifier = Modifier.fillMaxWidth()
             .clickable(onClick = withFeedback(onToggle))

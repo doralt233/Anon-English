@@ -34,11 +34,7 @@ val LocalLibrary = staticCompositionLocalOf<LibraryViewModel> { error("Library o
 internal fun StudyPage(title: String, back: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = withFeedback(back)) { Icon(Glyphs.Arrow, "返回", Modifier.rotate(180f)) }
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 21.sp)
-        }
+        AppTopBar(title = title, back = back)
         Page(content)
     }
 }
@@ -72,11 +68,12 @@ fun LibrarySettings(back: () -> Unit) {
             Text("两款 Noto 字体均随应用提供，采用 SIL OFL 1.1 许可。", fontSize = 12.sp, color = Muted)
             Spacer(Modifier.height(16.dp))
             Subheading("正文字色")
+            val isDark = LocalDark.current
             inkOptions.indices.toList().chunked(3).forEach { ids ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     ids.forEach { i ->
-                        val (label, rgb) = inkOptions[i]
-                        val color = if (i == 0) { if (LocalPink.current) Color(0xFF40263A) else Color(0xFF152F2B) } else Color(rgb)
+                        val (label, _) = inkOptions[i]
+                        val color = resolveInkColor(i, isDark, MaterialTheme.colorScheme.onSurface)
                         Column(Modifier.weight(1f).background(if (style.ink == i) SoftAccent else Color.Transparent,
                             MaterialTheme.shapes.medium).clickable(onClick = withFeedback { vm.appearance(style.copy(ink = i)) })
                             .padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {

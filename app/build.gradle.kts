@@ -35,14 +35,13 @@ if (standardKey.isFile) {
 android {
     namespace = "com.anonenglish.app"
     compileSdk = 35
-    androidResources { noCompress += "pack" }
 
     defaultConfig {
         applicationId = "com.anonenglish.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.2.0"
+        versionCode = 19
+        versionName = "1.3.0"
         buildConfigField("boolean", "MOCK_WRITING", mockWriting.toString())
         for (key in listOf("BASE_URL", "API_KEY", "MODEL")) {
             buildConfigField("String", "WRITING_$key", setting(key))
@@ -58,6 +57,14 @@ android {
         }
     }
     buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
         create("device") {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("standard")

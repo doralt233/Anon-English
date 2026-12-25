@@ -10,6 +10,7 @@ import java.util.Locale
 enum class Rating(val label: String) { UNKNOWN("不认识"), FUZZY("模糊"), KNOWN("认识") }
 enum class Accent(val label: String, val locale: Locale) { US("美音", Locale.US), UK("英音", Locale.UK) }
 enum class Style(val title: String) { MINT("薄荷青"), PINK("爱音粉") }
+enum class ThemeMode(val title: String) { SYSTEM("跟随系统"), LIGHT("浅色"), DARK("暗色") }
 
 data class Review(val proficiency: Int, val days: Int)
 
@@ -81,6 +82,17 @@ class Round(
         introduced < target -> eligible.firstOrNull()
         else -> waiting.firstOrNull()
     }
+    /** Next 1-2 cards likely to appear after [current], used for silent online pronunciation prefetching. */
+    val upcomingWords: List<WordEntity> = buildList {
+        val curId = current?.word?.id
+        val remainingNew = (target - introduced).coerceAtLeast(0)
+        if (remainingNew > 0) {
+            eligible.filter { it.word.id != curId }.take(remainingNew).forEach { add(it.word) }
+        }
+        waiting.filter { it.word.id != curId }.forEach { w ->
+            if (none { it.id == w.word.id }) add(w.word)
+        }
+    }.take(2)
     val number = seen.maxOfOrNull { it.last?.turn ?: 0 } ?: 0
     val token = Turn(level, day, number, current?.word?.id ?: -1)
     val fraction = if (target == 0) 0f else (count.toFloat() / target).coerceIn(0f, 1f)

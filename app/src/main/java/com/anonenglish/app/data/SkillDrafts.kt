@@ -34,4 +34,28 @@ internal class SkillDrafts(private val prefs: SharedPreferences, level: String, 
         }
         edit.apply()
     }
+
+    companion object {
+        private val validKeyRegex = Regex("^(CET4|CET6)/(reading|listening)/(recent|answers/[A-Za-z0-9_#-]{1,64})$")
+
+        fun isValidDraftKey(key: String): Boolean = validKeyRegex.matches(key)
+
+        fun exportAll(prefs: SharedPreferences): Map<String, String> = buildMap {
+            for ((k, v) in prefs.all) {
+                if (v is String && isValidDraftKey(k) && v.length <= 8192) {
+                    put(k, v)
+                }
+            }
+        }
+
+        fun restoreAll(prefs: SharedPreferences, entries: Map<String, String>) {
+            val edit = prefs.edit().clear()
+            for ((k, v) in entries) {
+                if (isValidDraftKey(k) && v.length <= 8192) {
+                    edit.putString(k, v)
+                }
+            }
+            edit.apply()
+        }
+    }
 }

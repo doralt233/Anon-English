@@ -1,9 +1,12 @@
 package com.anonenglish.app.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -135,19 +138,34 @@ fun TodayScreen(
 @Composable
 private fun LevelSelector(level: Level, select: (Level) -> Unit) {
     Row(
-        Modifier.selectableGroup().clip(CircleShape).background(Track).padding(4.dp),
+        Modifier
+            .selectableGroup()
+            .clip(CircleShape)
+            .background(Track)
+            .border(1.dp, Line.copy(alpha = 0.7f), CircleShape)
+            .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Level.entries.forEach { item ->
             val selected = level == item
+            val pillBg by animateColorAsState(
+                targetValue = if (selected) AccentColor else Color.Transparent,
+                animationSpec = tween(180),
+                label = "levelBg"
+            )
+            val pillFg by animateColorAsState(
+                targetValue = if (selected) Color.White else Muted,
+                animationSpec = tween(180),
+                label = "levelFg"
+            )
             Box(
-                Modifier.clip(CircleShape).background(if (selected) AccentColor else Color.Transparent)
+                Modifier.clip(CircleShape).background(pillBg)
                     .selectable(selected, role = Role.RadioButton, onClick = withFeedback { select(item) })
-                    .sizeIn(minWidth = 62.dp, minHeight = 40.dp).padding(horizontal = 12.dp),
+                    .sizeIn(minWidth = 60.dp, minHeight = 38.dp).padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(item.title, color = if (selected) Color.White else Muted,
-                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(item.title, color = pillFg,
+                    fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -157,10 +175,19 @@ private fun LevelSelector(level: Level, select: (Level) -> Unit) {
 private fun Countdown(state: StudyState, edit: () -> Unit) {
     val days = daysLeft(state.today, state.target)
     val foreground = MaterialTheme.colorScheme.onPrimaryContainer
+    val interaction = remember { MutableInteractionSource() }
     BoxWithConstraints(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
-            .border(1.dp, Color.White.copy(alpha = .76f), RoundedCornerShape(26.dp))
-            .clickable(role = Role.Button, onClickLabel = "修改目标日", onClick = withFeedback(edit))
+        Modifier.fillMaxWidth()
+            .pressScale(interaction, 0.985f)
+            .clip(RoundedCornerShape(AppTokens.CardRadius))
+            .border(1.dp, if (LocalDark.current) Line else Color.White.copy(alpha = .76f), RoundedCornerShape(AppTokens.CardRadius))
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(),
+                role = Role.Button,
+                onClickLabel = "修改目标日",
+                onClick = withFeedback(edit)
+            )
     ) {
         val compact = maxWidth < 315.dp || LocalDensity.current.fontScale > 1.10f
         ReadingScene(Modifier.matchParentSize(), compact)
@@ -198,7 +225,7 @@ private fun Countdown(state: StudyState, edit: () -> Unit) {
                     fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.clip(CircleShape).background(Color.White.copy(alpha = .89f))
+            Row(Modifier.clip(CircleShape).background(CardSurface.copy(alpha = if (LocalDark.current) .85f else .89f))
                 .padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Glyphs.CountdownCalendar, null, Modifier.size(15.dp), tint = AccentColor)
                 Spacer(Modifier.width(5.dp))
@@ -217,11 +244,11 @@ private fun DailyPlan(state: StudyState, start: () -> Unit, editGoal: () -> Unit
     Panel {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Subheading("今日背词", Modifier.weight(1f))
-            Row(Modifier.clip(CircleShape).background(Color(0xFFFFF5E7))
+            Row(Modifier.clip(CircleShape).background(WarningBg)
                 .padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Glyphs.Flame, null, Modifier.size(15.dp), tint = Color(0xFFF69537))
                 Spacer(Modifier.width(4.dp))
-                Text("连续打卡 ${state.streakDays} 天", color = Color(0xFF99500C),
+                Text("连续打卡 ${state.streakDays} 天", color = WarningInk,
                     fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
             }
         }
@@ -301,58 +328,62 @@ private fun ExamShortcutCard(
             }
         }
         state.dailyReadingPaper?.let { paper ->
-            HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Line)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    val sum = state.dailyReadingSummary
-                    val tag = if (state.randomOrderEnabled && sum != null && sum.totalCount > 0) {
-                        "今日随机阅读 · 第${sum.cycle}轮（已完成 ${sum.drawnCount}/${sum.totalCount}）"
-                    } else "今日推荐阅读"
-                    Text(tag, color = AccentColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        "${paper.shortPeriod} · ${paper.title}",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(
-                    onClick = withFeedback { openDailyReading(paper) },
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("openDailyReading")
-                ) {
-                    Text("练今日阅读", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(12.dp))
+            SubCard(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val sum = state.dailyReadingSummary
+                        val tag = if (state.randomOrderEnabled && sum != null && sum.totalCount > 0) {
+                            "今日随机阅读 · 第${sum.cycle}轮（已完成 ${sum.drawnCount}/${sum.totalCount}）"
+                        } else "今日推荐阅读"
+                        Text(tag, color = AccentColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "${paper.shortPeriod} · ${paper.title}",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = withFeedback { openDailyReading(paper) },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("openDailyReading")
+                    ) {
+                        Text("练今日阅读", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
         state.dailyListeningPaper?.let { paper ->
-            HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Line)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    val sum = state.dailyListeningSummary
-                    val tag = if (state.randomOrderEnabled && sum != null && sum.totalCount > 0) {
-                        "今日随机听力 · 第${sum.cycle}轮（已完成 ${sum.drawnCount}/${sum.totalCount}）"
-                    } else "今日推荐听力"
-                    Text(tag, color = AccentColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        "${paper.shortPeriod} · ${paper.title}（25 题）",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(
-                    onClick = withFeedback { openDailyListening(paper) },
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("openDailyListening")
-                ) {
-                    Text("练今日听力", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            SubCard(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val sum = state.dailyListeningSummary
+                        val tag = if (state.randomOrderEnabled && sum != null && sum.totalCount > 0) {
+                            "今日随机听力 · 第${sum.cycle}轮（已完成 ${sum.drawnCount}/${sum.totalCount}）"
+                        } else "今日推荐听力"
+                        Text(tag, color = AccentColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "${paper.shortPeriod} · ${paper.title}（25 题）",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = withFeedback { openDailyListening(paper) },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("openDailyListening")
+                    ) {
+                        Text("练今日听力", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }

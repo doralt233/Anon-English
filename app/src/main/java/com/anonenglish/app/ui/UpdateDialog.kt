@@ -26,12 +26,12 @@ import com.anonenglish.app.ui.theme.*
 import com.anonenglish.app.updater.*
 import java.util.Locale
 
-private val updateOkBg = Color(0xFFE0F7EB)
-private val updateOkInk = Color(0xFF096847)
-private val updateWarnBg = Color(0xFFFFF4E0)
-private val updateWarnInk = Color(0xFF8C5300)
-private val updateErrBg = Color(0xFFFFE5EB)
-private val updateErrInk = Color(0xFFA53142)
+private val updateOkBg: Color @Composable get() = SuccessBg
+private val updateOkInk: Color @Composable get() = SuccessInk
+private val updateWarnBg: Color @Composable get() = WarningBg
+private val updateWarnInk: Color @Composable get() = WarningInk
+private val updateErrBg: Color @Composable get() = DangerBg
+private val updateErrInk: Color @Composable get() = DangerInk
 
 internal fun openExternalUrl(context: Context, url: String) {
     if (url.isBlank()) return
@@ -134,7 +134,7 @@ fun AppUpdateDialog(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 64.dp, max = 210.dp)
-                        .background(Color(0xFFF7F7FA), RoundedCornerShape(14.dp))
+                        .background(CardSubtle, RoundedCornerShape(14.dp))
                         .padding(12.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {

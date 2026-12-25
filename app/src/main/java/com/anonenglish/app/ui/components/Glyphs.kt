@@ -66,4 +66,12 @@ object Glyphs {
     val Hairpin = icon("Hairpin", "M4 8.5 L20 15.5 M4 15.5 L20 8.5 M18.5 7.5 L20.5 8.5 M18.5 16.5 L20.5 15.5")
     // Starlight dice for random vocab quiz
     val Dice = icon("Star Dice", "M5 5 H19 Q21 5 21 7 V17 Q21 19 19 19 H5 Q3 19 3 17 V7 Q3 5 5 5 Z M8 9 H8.1 M16 9 H16.1 M12 12 H12.1 M8 15 H8.1 M16 15 H16.1")
+    // Settings & utility icons (unified 1.85 stroke language)
+    val Download = icon("Download", "M12 4 V15 M7.5 11 L12 15.5 L16.5 11 M4.5 19 H19.5")
+    val Trash = icon("Trash", "M4.5 6.5 H19.5 M9 6.5 V4.5 H15 V6.5 M7 6.5 L8 19.5 H16 L17 6.5 M10.5 10.5 V15.5 M13.5 10.5 V15.5")
+    val Sliders = icon("Sliders", "M4 7 H10 M14 7 H20 M12 5 A2 2 0 1 0 12 9 A2 2 0 1 0 12 5 M4 17 H14 M18 17 H20 M16 15 A2 2 0 1 0 16 19 A2 2 0 1 0 16 15")
+    val Backup = icon("Backup", "M5 8 H19 V18 Q19 20 17 20 H7 Q5 20 5 18 Z M3.5 4.5 H20.5 V8 H3.5 Z M9.5 12.5 H14.5")
+    val Info = icon("Info", "M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 M12 11 V16 M12 8 H12.05")
+    val ChevronRight = icon("ChevronRight", "M9.5 6 L15.5 12 L9.5 18")
+    val Plus = icon("Plus", "M12 5 V19 M5 12 H19")
 }

@@ -1,6 +1,14 @@
 package com.anonenglish.app.ui
 
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,6 +50,7 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
     val state by vm.state.collectAsStateWithLifecycle()
     val accent by vm.accent.collectAsStateWithLifecycle()
     val style by vm.style.collectAsStateWithLifecycle()
+    val themeMode by vm.themeMode.collectAsStateWithLifecycle()
     val aiConfig by vm.aiConfig.collectAsStateWithLifecycle()
     val showTutorial by vm.showTutorial.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
@@ -52,6 +61,7 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
     val entry by navigator.currentBackStackEntryAsState()
     val active = entry?.destination?.route ?: Tab.Today.name
     val fullScreen = active.startsWith("practice/") || active == "writing" || active == "drill" || active == "vocab" ||
+        active == "settings" || active.startsWith("settings/") ||
         active in listOf("library", "calendar", "review", "roots", "placement", "photo_lookup", "shadowing") ||
         active.startsWith("adaptive_plan") || active == "ai_settings" || active == "exam_hub" ||
         active.startsWith("exam_session") || active.startsWith("exam_review")
@@ -73,7 +83,7 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
             restoreState = true
         }
     }
-    if (active != "library" && notice != null) {
+    if (active != "library" && active != "settings/backup" && notice != null) {
         AlertDialog(onDismissRequest = { library.notice.value = null },
             text = { Text(notice.orEmpty()) },
             confirmButton = { TextButton(onClick = { library.notice.value = null }) { Text("知道了") } })
@@ -86,17 +96,31 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
         ) else WindowInsets.safeDrawing,
         bottomBar = {
             if (!fullScreen) Column {
-                HorizontalDivider(color = Line)
-                NavigationBar(containerColor = Color.White, tonalElevation = 0.dp) {
+                HorizontalDivider(color = Line.copy(alpha = 0.85f))
+                NavigationBar(containerColor = CardSurface, tonalElevation = 0.dp) {
                     Tab.entries.forEach { item ->
                         val selected = item.name == active
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.08f else 1f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f),
+                            label = "tabIconScale"
+                        )
                         NavigationBarItem(
                             selected = selected,
                             onClick = withFeedback { go(item) },
-                            icon = { Icon(item.icon, contentDescription = null, Modifier.size(24.dp)) },
+                            icon = {
+                                Icon(
+                                    item.icon,
+                                    contentDescription = null,
+                                    Modifier.size(23.dp).graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
+                                )
+                            },
                             label = {
-                                Text(item.label, fontSize = 12.sp, lineHeight = 17.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                                Text(item.label, fontSize = 12.sp, lineHeight = 16.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
                             },
                             colors = NavigationBarItemDefaults.colors(
                                 indicatorColor = SoftAccent, selectedIconColor = AccentColor, selectedTextColor = AccentColor,
@@ -116,9 +140,50 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                     Spacer(Modifier.height(20.dp))
                     MainAction("重新读取", onClick = vm::retry)
                 }
-                else -> NavHost(navigator, startDestination = Tab.Today.name,
-                    enterTransition = { androidx.compose.animation.EnterTransition.None },
-                    exitTransition = { androidx.compose.animation.ExitTransition.None }) {
+                else -> NavHost(
+                    navigator,
+                    startDestination = Tab.Today.name,
+                    enterTransition = {
+                        val isTabSwitch = initialState.destination.route in Tab.entries.map { it.name } &&
+                            targetState.destination.route in Tab.entries.map { it.name }
+                        if (isTabSwitch) fadeIn(tween(150))
+                        else slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Start,
+                            tween(220),
+                            initialOffset = { it / 5 }
+                        ) + fadeIn(tween(180))
+                    },
+                    exitTransition = {
+                        val isTabSwitch = initialState.destination.route in Tab.entries.map { it.name } &&
+                            targetState.destination.route in Tab.entries.map { it.name }
+                        if (isTabSwitch) fadeOut(tween(110))
+                        else slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Start,
+                            tween(200),
+                            targetOffset = { it / 8 }
+                        ) + fadeOut(tween(140))
+                    },
+                    popEnterTransition = {
+                        val isTabSwitch = initialState.destination.route in Tab.entries.map { it.name } &&
+                            targetState.destination.route in Tab.entries.map { it.name }
+                        if (isTabSwitch) fadeIn(tween(150))
+                        else slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.End,
+                            tween(220),
+                            initialOffset = { it / 8 }
+                        ) + fadeIn(tween(180))
+                    },
+                    popExitTransition = {
+                        val isTabSwitch = initialState.destination.route in Tab.entries.map { it.name } &&
+                            targetState.destination.route in Tab.entries.map { it.name }
+                        if (isTabSwitch) fadeOut(tween(110))
+                        else slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.End,
+                            tween(200),
+                            targetOffset = { it / 5 }
+                        ) + fadeOut(tween(140))
+                    }
+                ) {
                     composable(Tab.Today.name) {
                         TodayScreen(
                             state = state,
@@ -149,7 +214,8 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                             drill = { navigator.navigate("drill") { launchSingleTop = true } },
                             tools = { navigator.navigate("practice/$it") },
                             openVocab = { navigator.navigate("vocab") { launchSingleTop = true } },
-                            skipWord = vm::skipWord
+                            skipWord = vm::skipWord,
+                            prefetchPronunciation = speech::prefetchNextCards
                         )
                     }
                     composable("practice/{title}") { entry ->
@@ -260,7 +326,9 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                             onResetListeningRandom = { vm.resetRandomPool(com.anonenglish.app.model.RandomPoolKind.listeningFor(state.level)) },
                             onMarkReadingDone = vm::markSkillReadingCompleted,
                             onMarkListeningDone = vm::markSkillListeningCompleted,
-                            onMarkLessonDone = vm::markLessonStudied
+                            onMarkLessonDone = vm::markLessonStudied,
+                            onSaveSkillAttempt = vm::saveExamAttempt,
+                            openReview = { navigator.navigate("review") { launchSingleTop = true } }
                         )
                     }
                     composable("writing") {
@@ -277,6 +345,80 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                         AiSettingsScreen(
                             aiConfig = aiConfig,
                             onSave = vm::changeAiConfig,
+                            back = { navigator.popBackStack() }
+                        )
+                    }
+                    composable("settings") {
+                        SettingsHubScreen(
+                            state = state,
+                            style = style,
+                            themeMode = themeMode,
+                            accent = accent,
+                            aiConfig = aiConfig,
+                            speech = speech,
+                            loadExamPapers = vm::examPapers,
+                            updateState = updateState,
+                            openAppearance = { navigator.navigate("settings/appearance") { launchSingleTop = true } },
+                            openAudio = { navigator.navigate("settings/audio") { launchSingleTop = true } },
+                            openListeningCache = { navigator.navigate("settings/listening_cache") { launchSingleTop = true } },
+                            openStudyPlan = { navigator.navigate("settings/study") { launchSingleTop = true } },
+                            openAiSettings = { navigator.navigate("ai_settings") { launchSingleTop = true } },
+                            openBackup = { navigator.navigate("settings/backup") { launchSingleTop = true } },
+                            openAbout = { navigator.navigate("settings/about") { launchSingleTop = true } },
+                            back = { navigator.popBackStack() }
+                        )
+                    }
+                    composable("settings/appearance") {
+                        AppearanceSettingsScreen(
+                            style = style,
+                            changeStyle = vm::changeStyle,
+                            themeMode = themeMode,
+                            changeThemeMode = vm::changeThemeMode,
+                            back = { navigator.popBackStack() }
+                        )
+                    }
+                    composable("settings/audio") {
+                        AudioSettingsScreen(
+                            accent = accent,
+                            changeAccent = vm::changeAccent,
+                            speech = speech,
+                            openListeningCache = { navigator.navigate("settings/listening_cache") { launchSingleTop = true } },
+                            back = { navigator.popBackStack() }
+                        )
+                    }
+                    composable("settings/listening_cache") {
+                        ListeningCacheSettingsScreen(
+                            initialLevel = state.level,
+                            loadExamPapers = vm::examPapers,
+                            back = { navigator.popBackStack() }
+                        )
+                    }
+                    composable("settings/study") {
+                        StudyPlanSettingsScreen(
+                            state = state,
+                            dailyGoal = state.dailyGoal,
+                            changeDailyGoal = vm::changeDailyGoal,
+                            setRandomOrderEnabled = vm::setRandomOrderEnabled,
+                            resetRandomPool = vm::resetRandomPool,
+                            resetAllRandomPools = vm::resetAllRandomPools,
+                            back = { navigator.popBackStack() }
+                        )
+                    }
+                    composable("settings/backup") {
+                        BackupSettingsScreen(
+                            onRestored = {
+                                vm.reloadPreferencesFromRepository()
+                                speech.reloadVoiceSourceConfig()
+                            },
+                            back = { navigator.popBackStack() }
+                        )
+                    }
+                    composable("settings/about") {
+                        AboutSettingsScreen(
+                            updateState = updateState,
+                            onCheckUpdate = updateVm::checkManually,
+                            onToggleAutoCheckUpdate = updateVm::setAutoCheckEnabled,
+                            replayTutorial = vm::replayTutorial,
                             back = { navigator.popBackStack() }
                         )
                     }
@@ -412,13 +554,7 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                     composable(Tab.Mine.name) {
                         ProfileScreen(
                             state = state, speak = speech::speak, remove = vm::removeMistake,
-                            style = style, changeStyle = vm::changeStyle,
-                            accent = accent, changeAccent = vm::changeAccent,
-                            dailyGoal = state.dailyGoal, changeDailyGoal = vm::changeDailyGoal,
-                            aiConfig = aiConfig,
-                            openAiSettings = { navigator.navigate("ai_settings") { launchSingleTop = true } },
-                            replayTutorial = vm::replayTutorial,
-                            library = { navigator.navigate("library") },
+                            openSettings = { navigator.navigate("settings") { launchSingleTop = true } },
                             calendar = { navigator.navigate("calendar") },
                             review = { navigator.navigate("review") },
                             openExam = { navigator.navigate("exam_hub") { launchSingleTop = true } },
@@ -431,14 +567,7 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                                         ids.forEach { id -> library.addWordGroupTag(id, state.level, group) }
                                     }
                                 }
-                            },
-                            speech = speech,
-                            setRandomOrderEnabled = vm::setRandomOrderEnabled,
-                            resetRandomPool = vm::resetRandomPool,
-                            resetAllRandomPools = vm::resetAllRandomPools,
-                            updateState = updateState,
-                            onCheckUpdate = updateVm::checkManually,
-                            onToggleAutoCheckUpdate = updateVm::setAutoCheckEnabled
+                            }
                         )
                     }
                 }

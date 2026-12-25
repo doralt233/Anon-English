@@ -38,10 +38,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.IOException
 
-private val aiOkInk = Color(0xFF096847)
-private val aiOkBg = Color(0xFFE0F7EB)
-private val aiErrInk = Color(0xFFA53142)
-private val aiErrBg = Color(0xFFFFE5EB)
+private val aiOkInk: Color @Composable get() = SuccessInk
+private val aiOkBg: Color @Composable get() = SuccessBg
+private val aiErrInk: Color @Composable get() = DangerInk
+private val aiErrBg: Color @Composable get() = DangerBg
 
 private enum class ModelTierFilter(val label: String) {
     ALL("全部"),
@@ -162,23 +162,23 @@ fun AiSettingsScreen(
         Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(
-            Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = withFeedback(back)) {
-                Icon(Glyphs.Arrow, "返回", Modifier.rotate(180f))
+        AppTopBar(
+            title = "AI 服务与学习助手",
+            subtitle = if (draft.isOnlineReady) "当前模型 ${draft.model.trim()}" else "本地离线规则模式",
+            maxWidth = 640.dp,
+            back = back,
+            trailing = {
+                Text(
+                    if (draft.isOnlineReady) "已就绪" else "离线模拟",
+                    Modifier.padding(end = 8.dp)
+                        .background(if (draft.isOnlineReady) aiOkBg else SoftAccent, CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    color = if (draft.isOnlineReady) aiOkInk else AccentColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
-            Text("AI 服务与学习助手", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            Text(
-                if (draft.isOnlineReady) "已就绪" else "离线模拟",
-                Modifier.background(if (draft.isOnlineReady) aiOkBg else SoftAccent, CircleShape)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                color = if (draft.isOnlineReady) aiOkInk else AccentColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
+        )
 
         Column(
             Modifier
@@ -186,7 +186,7 @@ fun AiSettingsScreen(
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Panel {
@@ -496,7 +496,7 @@ fun AiSettingsScreen(
                                     Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(if (selected) SoftAccent else Color(0xFFF7F7FA))
+                                        .background(if (selected) SoftAccent else CardSubtle)
                                         .border(
                                             width = 1.dp,
                                             color = if (selected) AccentColor else Line,
@@ -1485,7 +1485,7 @@ fun AiSettingsScreen(
         }
 
         HorizontalDivider(color = Line)
-        Surface(color = Color.White, shadowElevation = 4.dp) {
+        Surface(color = CardSurface, shadowElevation = if (LocalDark.current) 0.dp else 4.dp) {
             Row(
                 Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1690,7 +1690,7 @@ fun AiSettingsScreen(
                                         Row(
                                             Modifier.fillMaxWidth()
                                                 .clip(RoundedCornerShape(12.dp))
-                                                .background(if (isCurrent) SoftAccent else Color(0xFFF7F7FA))
+                                                .background(if (isCurrent) SoftAccent else CardSubtle)
                                                 .border(
                                                     1.dp,
                                                     if (isCurrent) AccentColor else Line,

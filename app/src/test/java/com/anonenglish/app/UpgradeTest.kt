@@ -357,4 +357,91 @@ class UpgradeTest {
         bmp.recycle()
         assertTrue("Rendered A4 dictation sheet must draw visible text and rules", nonWhite > 50)
     }
+
+    @Test fun extendedBackupRoundTripsNonSecretStateAndNeverLeaksApiKeys() = runBlocking {
+        val secretKey = "sk-super-secret-do-not-export-999"
+        val repo = app.repository
+        repo.style(Style.MINT)
+        repo.themeMode(ThemeMode.DARK)
+        repo.accent(Accent.UK)
+        repo.dailyGoal(25)
+        repo.aiConfig(
+            AiConfig(
+                enabled = true,
+                baseUrl = "https://api.openai.com/v1/",
+                apiKey = secretKey,
+                model = "gpt-6.3-astra",
+                savedProviders = mapOf("openai" to SavedProviderProfile("https://api.openai.com/v1/", secretKey, "gpt-6.3-astra")),
+                customModels = mapOf("openai" to listOf(CustomAiModel("my-custom-id", "我的主力备注", "写作专用", "免费")))
+            )
+        )
+        val skillPrefs = app.getSharedPreferences("skill_drafts", 0)
+        SkillDrafts(skillPrefs, "CET4", "reading").save("cet4-202506-1#0", mapOf(46 to "A"))
+        val voiceStore = VoiceSourceStore(app.getSharedPreferences("voice", 0))
+        voiceStore.save(
+            VoiceSourceConfig(
+                selectedSourceId = "custom_voice_1",
+                autoFallback = true,
+                customSources = listOf(CustomVoiceSource("custom_voice_1", "自建源", "https://tts.example.com/{text}"))
+            )
+        )
+
+        val vm = LibraryViewModel(app)
+        val archive = vm.buildArchive(BackupOptions(includeSkillDrafts = true, includePreferences = true, includeAiNonSecret = true))
+        archive.validate()
+        val serialized = Json.encodeToString(archive)
+        assertFalse("Exported backup must NEVER contain API keys", serialized.contains(secretKey))
+        assertTrue(archive.skillDrafts.containsKey("CET4/reading/answers/cet4-202506-1#0"))
+        assertEquals("DARK", archive.preferencesBackup?.themeMode)
+        assertEquals("custom_voice_1", archive.preferencesBackup?.voiceSourceId)
+        assertEquals("我的主力备注", archive.aiNonSecretBackup?.customModels?.get("openai")?.single()?.label)
+
+        // Mutate local state while keeping a local API key, then restore and verify both recovery & key preservation.
+        repo.themeMode(ThemeMode.LIGHT)
+        repo.dailyGoal(10)
+        val localNewKey = "sk-local-keep-me-888"
+        repo.aiConfig(repo.aiConfig().copy(apiKey = localNewKey, customModels = emptyMap()))
+        skillPrefs.edit().clear().commit()
+        voiceStore.save(VoiceSourceConfig())
+
+        val parser = Json { ignoreUnknownKeys = true }
+        val decoded = parser.decodeFromString<Archive>(serialized)
+        vm.applyArchive(decoded, BackupOptions(includeSkillDrafts = true, includePreferences = true, includeAiNonSecret = true))
+
+        assertEquals(ThemeMode.DARK, repo.themeMode())
+        assertEquals(25, repo.dailyGoal())
+        assertEquals(localNewKey, repo.aiConfig().apiKey)
+        assertEquals("我的主力备注", repo.aiConfig().customModels["openai"]?.single()?.label)
+        assertEquals("custom_voice_1", voiceStore.load().selectedSourceId)
+        assertTrue(SkillDrafts(skillPrefs, "CET4", "reading").hasDraft("cet4-202506-1#0"))
+    }
+
+    @Test fun listeningCacheManagerDeduplicatesFourteenTracks() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("listening-cache-test").toFile()
+        try {
+            val mgr = ListeningAudioCacheManager(app, cacheRoot = tmpDir)
+            val cet4 = ExamCatalog(app.assets).papers(Level.CET4)
+            val cet6 = ExamCatalog(app.assets).papers(Level.CET6)
+            mgr.ensureCatalogLoaded(cet4, cet6)
+            val overview = mgr.overview.value
+            assertEquals(14, overview.totalCount)
+            assertEquals(0, overview.downloadedCount)
+            assertEquals(7, overview.tracks.count { it.level == Level.CET4 })
+            assertEquals(7, overview.tracks.count { it.level == Level.CET6 })
+            // Simulate a valid cached MP3 file for the first track.
+            val firstUrl = overview.tracks.first().url
+            val target = mgr.fileFor(firstUrl)
+            target.parentFile?.mkdirs()
+            target.writeBytes(ByteArray(32_768) { i -> when (i) { 0 -> 'I'.code.toByte(); 1 -> 'D'.code.toByte(); 2 -> '3'.code.toByte(); else -> 1 } })
+            mgr.refreshDiskStatus()
+            assertTrue(mgr.isCached(firstUrl))
+            assertEquals(1, mgr.overview.value.downloadedCount)
+            assertEquals(32_768L, mgr.overview.value.totalBytes)
+            mgr.delete(firstUrl)
+            assertFalse(mgr.isCached(firstUrl))
+            assertEquals(0, mgr.overview.value.downloadedCount)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

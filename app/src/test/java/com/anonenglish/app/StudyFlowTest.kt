@@ -44,8 +44,14 @@ class StudyFlowTest {
         await("返回").performClick()
         await("我的").performClick()
         await("设置").performClick()
-        await("优先使用内置美音").performScrollTo().assertIsDisplayed()
-        await("配置 AI 接口与模型").performScrollTo().performClick()
+        ui.onNodeWithTag("settingsEntry_appearance").performScrollTo().performClick()
+        ui.onNodeWithTag("themeMode_DARK").performScrollTo().performClick()
+        ui.onNodeWithTag("themeMode_SYSTEM").performScrollTo().performClick()
+        ui.onNodeWithTag("settingsBack").performClick()
+        ui.onNodeWithTag("settingsEntry_audio").performScrollTo().performClick()
+        await("系统缺失时使用联网缓存发音").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("settingsBack").performClick()
+        ui.onNodeWithTag("settingsEntry_ai").performScrollTo().performClick()
         ui.onNodeWithTag("coach-WORD").performScrollTo().assertIsOff().performClick().assertIsOn()
         ui.onNodeWithTag("coach-REVIEW").performScrollTo().assertIsOff()
         capture("coaches")
@@ -89,6 +95,7 @@ class StudyFlowTest {
         ui.onNodeWithContentDescription("返回").performClick()
         await("我的").performClick()
         await("设置").performClick()
+        ui.onNodeWithTag("settingsEntry_study").performScrollTo().performClick()
         await("学习提醒").performScrollTo().assertIsDisplayed()
     }
 
@@ -252,14 +259,16 @@ class StudyFlowTest {
         capture("calendar")
         ui.onNodeWithContentDescription("返回").performClick()
         await("设置").performClick()
-        await("字体、字色与数据备份").performScrollTo().performClick()
-        await("Noto 宋体").performClick()
+        ui.onNodeWithTag("settingsEntry_appearance").performScrollTo().performClick()
+        await("Noto 宋体").performScrollTo().performClick()
         await("海蓝").performScrollTo().performClick()
         await("字号  100%").performScrollTo()
         capture("appearance")
+        await("恢复默认显示").performScrollTo().performClick()
+        ui.onNodeWithTag("settingsBack").performClick()
+        ui.onNodeWithTag("settingsEntry_backup").performScrollTo().performClick()
         await("从文件恢复").performScrollTo().assertIsDisplayed()
         capture("export")
-        await("恢复默认显示").performScrollTo().performClick()
     }
 
     @Test fun dictationDoesNotShowAnswer() {
@@ -575,10 +584,13 @@ class StudyFlowTest {
         await("我的").performClick()
         await("四级生词本 · 1 词")
         await("设置").performClick()
+        ui.onNodeWithTag("settingsEntry_appearance").performScrollTo().performClick()
         await("爱音粉").assertIsSelected()
         await("薄荷青").performClick()
         await("薄荷青").assertIsSelected()
-        await("完成").performClick()
+        ui.onNodeWithTag("settingsBack").performClick()
+        ui.onNodeWithTag("settingsEntry_appearance").assertIsDisplayed()
+        ui.onNodeWithTag("settingsBack").performClick()
         await("背单词").performClick()
         await("下一个").performClick()
         await("choice").assertIsDisplayed()
@@ -689,7 +701,7 @@ class StudyFlowTest {
         ui.onNodeWithContentDescription("返回").performClick()
         await("我的").performClick()
         await("设置").performClick()
-        await("配置 AI 接口与模型").performScrollTo().performClick()
+        ui.onNodeWithTag("settingsEntry_ai").performScrollTo().performClick()
         await("AI 服务与学习助手")
         ui.onNodeWithTag("aiApiKey").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("saveAiConfig").assertIsDisplayed()
@@ -699,7 +711,7 @@ class StudyFlowTest {
     @Test fun changingProviderClearsPreviousKey() {
         await("我的").performClick()
         await("设置").performClick()
-        await("配置 AI 接口与模型").performScrollTo().performClick()
+        ui.onNodeWithTag("settingsEntry_ai").performScrollTo().performClick()
         await("AI 服务与学习助手")
         ui.onNodeWithTag("aiApiKey").performScrollTo().performTextInput("test-only")
         await("Google Gemini").performScrollTo().performClick()
@@ -722,7 +734,7 @@ class StudyFlowTest {
         await("开始背词")
         await("我的").performClick()
         await("设置").performClick()
-        await("配置 AI 接口与模型").performScrollTo().performClick()
+        ui.onNodeWithTag("settingsEntry_ai").performScrollTo().performClick()
         await("AI 服务与学习助手").assertIsDisplayed()
         ui.onNodeWithTag("aiEnabledSwitch").performScrollTo().performClick()
         await("Google Gemini").performScrollTo().performClick()
@@ -730,6 +742,9 @@ class StudyFlowTest {
         ui.onNodeWithTag("aiApiKey").performScrollTo().performTextInput("sk-test-gemini-4")
         capture("settings-ai")
         ui.onNodeWithTag("saveAiConfig").performClick()
+        // Saving returns to Settings hub (parent level), not directly out of Settings.
+        ui.onNodeWithTag("settingsEntry_ai").assertIsDisplayed()
+        ui.onNodeWithTag("settingsBack").performClick()
         await("听说读写").performClick()
         await("写作/翻译练手").performClick()
         await("AI · gemini-4-carbon").assertIsDisplayed()
@@ -746,11 +761,13 @@ class StudyFlowTest {
         await("开始背词").assertIsDisplayed()
         await("我的").performClick()
         await("设置").performClick()
+        ui.onNodeWithTag("settingsEntry_about").performScrollTo().performClick()
         ui.onNodeWithTag("replayTutorial").performScrollTo().performClick()
         await("欢迎来到 Anon English").assertIsDisplayed()
         ui.onNodeWithTag("tutorialSkip").performClick()
         ui.onNodeWithTag("tutorialSkip").assertDoesNotExist()
-        await("设置").assertIsDisplayed()
+        ui.onNodeWithTag("settingsBack").performClick()
+        ui.onNodeWithTag("settingsEntry_about").assertIsDisplayed()
     }
 
     @Test fun skipFamiliarWordAndRestoreFromVocabBrowser() {
@@ -777,7 +794,7 @@ class StudyFlowTest {
     @Test fun perProviderLocalApiKeyStorageAndToggleInSettings() {
         await("我的").performClick()
         await("设置").performClick()
-        await("配置 AI 接口与模型").performScrollTo().performClick()
+        ui.onNodeWithTag("settingsEntry_ai").performScrollTo().performClick()
         await("AI 服务与学习助手").assertIsDisplayed()
         val emptyEditable = SemanticsMatcher.expectValue(
             androidx.compose.ui.semantics.SemanticsProperties.EditableText,
@@ -822,7 +839,7 @@ class StudyFlowTest {
     @Test fun customProviderAndModelInAiSettingsKeepsQwenUrl() {
         await("我的").performClick()
         await("设置").performClick()
-        await("配置 AI 接口与模型").performScrollTo().performClick()
+        ui.onNodeWithTag("settingsEntry_ai").performScrollTo().performClick()
         await("AI 服务与学习助手").assertIsDisplayed()
         await("通义千问 Qwen").performScrollTo().performClick()
         ui.onNodeWithTag("aiModel").performScrollTo().performTextReplacement("glm-5.4")
@@ -830,9 +847,8 @@ class StudyFlowTest {
         ui.onNodeWithTag("aiModelChip_glm-5.4").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("aiBaseUrl").performScrollTo().assertTextContains("dashscope.aliyuncs.com", substring = true)
         ui.onNodeWithTag("saveAiConfig").performClick()
-        // Re-open settings: must remain on 通义千问 Qwen (NOT Zhipu) with glm-5.4 preserved.
-        await("设置").performClick()
-        await("配置 AI 接口与模型").performScrollTo().performClick()
+        // Re-open AI settings from Settings hub: must remain on 通义千问 Qwen (NOT Zhipu) with glm-5.4 preserved.
+        ui.onNodeWithTag("settingsEntry_ai").performScrollTo().performClick()
         ui.onNodeWithTag("aiModelChip_glm-5.4").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("aiModelChip_qwen4-max").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("aiBaseUrl").performScrollTo().assertTextContains("dashscope.aliyuncs.com", substring = true)
@@ -843,8 +859,10 @@ class StudyFlowTest {
         ui.onNodeWithTag("anonCompanionCard").performScrollTo().assertIsDisplayed()
         await("我的").performClick()
         await("设置").performClick()
+        ui.onNodeWithTag("settingsEntry_appearance").performScrollTo().performClick()
         ui.onNodeWithTag("toggleAnonCompanion").performScrollTo().performClick()
-        await("完成").performClick()
+        ui.onNodeWithTag("settingsBack").performClick()
+        ui.onNodeWithTag("settingsBack").performClick()
         await("今日学习").performClick()
         ui.onNodeWithTag("anonCompanionCard").assertDoesNotExist()
 
@@ -871,5 +889,63 @@ class StudyFlowTest {
         }
         await("摸底样本结果").assertIsDisplayed()
         await("已跳过").assertIsDisplayed()
+    }
+
+    @Test fun settingsHierarchicalBackCustomVoiceSourceAndListeningCache() {
+        await("我的").performClick()
+        await("设置").performClick()
+        ui.onNodeWithTag("settingsEntry_audio").performScrollTo().performClick()
+        await("在线发音源选择与自定义").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("addCustomVoiceSource").performScrollTo().performClick()
+        ui.onNodeWithTag("customVoiceName").performScrollTo().performTextInput("自建美英源")
+        ui.onNodeWithTag("customVoiceUsUrl").performScrollTo().performTextInput("https://voice.example.com/tts?lang={locale}&q={text}")
+        ui.onNodeWithTag("saveCustomVoiceSource").performScrollTo().performClick()
+        await("自建美英源").performScrollTo().assertIsDisplayed()
+
+        // Navigate deeper into listening cache from audio settings; back must pop one level at a time.
+        await("管理真题听力离线缓存").performScrollTo().performClick()
+        await("四级 (7套)").assertIsDisplayed()
+        await("六级 (7套)").assertIsDisplayed()
+        ui.onNodeWithTag("settingsBack").performClick()
+        await("语音与发音源").assertIsDisplayed()
+        await("在线发音源选择与自定义").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("settingsBack").performClick()
+        ui.onNodeWithTag("settingsEntry_listening_cache").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("settingsBack").performClick()
+        await("学习日历").assertIsDisplayed()
+    }
+
+    @Test fun skillsScreenReadingMistakeSyncsToGlobalReviewNotebook() {
+        await("听说读写").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("skillReadingList").fetchSemanticsNodes().isNotEmpty() }
+        val list = ui.onNodeWithTag("skillReadingList")
+        // Pick an intentionally wrong option on question 46 (or first careful question of daily reading).
+        val app = ui.activity.application as AnonApplication
+        val papers = app.repository.examPapers(Level.CET4)
+        val firstQ = papers.first().careful.first().questions.first()
+        val wrongKey = listOf("A", "B", "C", "D").first { !it.equals(firstQ.answer, ignoreCase = true) }
+        // Make sure we're on a paper whose passage contains a visible question tag; fall back to whichever question tag appears.
+        val tagPrefix = "skill_r_"
+        list.performScrollToNode(hasTestTag("skillReadingSubmit"))
+        // Scroll back to find the first question option and select a wrong choice using the actual displayed paper.
+        list.performScrollToIndex(1)
+        val displayedNo = (46..55).firstOrNull { no ->
+            ui.onAllNodesWithTag("${tagPrefix}${no}_A").fetchSemanticsNodes().isNotEmpty()
+        }
+        val targetNo = displayedNo ?: firstQ.no
+        val actualPaper = papers.firstOrNull { p -> p.allCarefulQuestions.any { it.no == targetNo } } ?: papers.first()
+        val actualQ = actualPaper.allCarefulQuestions.first { it.no == targetNo }
+        val chosenWrong = listOf("A", "B", "C", "D").first { !it.equals(actualQ.answer, ignoreCase = true) }
+        list.performScrollToNode(hasTestTag("${tagPrefix}${targetNo}_$chosenWrong"))
+        ui.onNodeWithTag("${tagPrefix}${targetNo}_$chosenWrong").performClick()
+        list.performScrollToNode(hasTestTag("skillReadingSubmit"))
+        ui.onNodeWithTag("skillReadingSubmit").performClick()
+        ui.waitUntil(10_000) {
+            ui.onAllNodesWithTag("skillReadingOpenReview").fetchSemanticsNodes().isNotEmpty()
+        }
+        await("自动同步至全局「错题本」", partial = true).assertIsDisplayed()
+        ui.onNodeWithTag("skillReadingOpenReview").performClick()
+        await("四级错题本 · 1 题").assertIsDisplayed()
+        await("重做这道题").assertIsDisplayed()
     }
 }

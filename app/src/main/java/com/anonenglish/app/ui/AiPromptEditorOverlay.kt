@@ -185,7 +185,7 @@ fun ExplainPromptEditorOverlay(
                 }
             }
 
-            Surface(color = Color.White, shadowElevation = 4.dp) {
+            Surface(color = CardSurface, shadowElevation = if (LocalDark.current) 0.dp else 4.dp) {
                 Row(
                     Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -364,7 +364,7 @@ fun GradePromptEditorOverlay(
                 }
             }
 
-            Surface(color = Color.White, shadowElevation = 4.dp) {
+            Surface(color = CardSurface, shadowElevation = if (LocalDark.current) 0.dp else 4.dp) {
                 Row(
                     Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

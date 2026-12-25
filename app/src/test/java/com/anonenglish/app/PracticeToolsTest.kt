@@ -217,11 +217,64 @@ class PracticeToolsTest {
     @Test fun onlinePronunciationCandidateUrlCacheAndPayloadValidation() {
         assertTrue(isOnlinePronunciationCandidate("improve", Locale.US))
         assertTrue(isOnlinePronunciationCandidate("pay attention to", Locale.UK))
-        assertFalse(isOnlinePronunciationCandidate("This is a much longer sentence that should use system TTS or offline pack.", Locale.US))
+        assertTrue(isOnlinePronunciationCandidate("Brains can refresh and improve with learning.", Locale.US))
+        assertTrue(isOnlinePronunciationCandidate("This is a longer English sentence. ".repeat(8), Locale.US))
+        assertFalse(isOnlinePronunciationCandidate("a".repeat(1250), Locale.US))
         assertFalse(isOnlinePronunciationCandidate("中文测试", Locale.CHINA))
+        assertFalse(isOnlinePronunciationCandidate("english 与中文混合", Locale.US))
 
         assertTrue(onlinePronunciationUrl("improve", Accent.UK).endsWith("audio=improve&type=1"))
         assertTrue(onlinePronunciationUrl("improve", Accent.US).endsWith("audio=improve&type=2"))
+
+        // Voice source URL templating, custom source validation, and long-sentence splitting.
+        assertTrue(validateVoiceUrlTemplate("https://tts.example.com/speak?accent={accent}&q={text}"))
+        assertFalse(validateVoiceUrlTemplate("ftp://tts.example.com/speak?q={text}"))
+        assertFalse(validateVoiceUrlTemplate("not a url"))
+        assertEquals(
+            "https://tts.example.com/speak?accent=uk&lang=en-GB&t=1&q=hello+world",
+            renderVoiceUrl("https://tts.example.com/speak?accent={accent}&lang={locale}&t={youdao_type}&q={text}", "hello world", Accent.UK)
+        )
+        val longSentence = "First clause introduces the main argument clearly, while the second clause adds supporting evidence; finally, the third sentence wraps up the entire paragraph with a memorable conclusion."
+        val segments = splitLongSpeechSegments(longSentence, maxChars = 75)
+        assertTrue(segments.size >= 3)
+        assertTrue(segments.all { it.length <= 75 })
+
+        // Dark mode ink preview resolves to high-contrast light colors instead of light-mode dark RGB.
+        val lightInk = com.anonenglish.app.ui.theme.resolveInkColor(2, dark = false, defaultOnSurface = androidx.compose.ui.graphics.Color.Black)
+        val darkInk = com.anonenglish.app.ui.theme.resolveInkColor(2, dark = true, defaultOnSurface = androidx.compose.ui.graphics.Color.White)
+        assertNotEquals(lightInk, darkInk)
+        assertEquals(androidx.compose.ui.graphics.Color(com.anonenglish.app.ui.theme.darkInkOptions[2]), darkInk)
+
+        // System voice takes priority for whichever accent the system actually supports;
+        // missing accents fall back to online cache.
+        assertEquals(
+            SpeechRoute.SYSTEM_EXACT,
+            decideSpeechRoute(Locale.US, "improve", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = true, canUseOnlineCache = true)
+        )
+        assertEquals(
+            SpeechRoute.ONLINE_CACHE,
+            decideSpeechRoute(Locale.UK, "improve", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = true, canUseOnlineCache = true)
+        )
+        assertEquals(
+            SpeechRoute.SYSTEM_EXACT,
+            decideSpeechRoute(Locale.UK, "improve", ttsFailed = false, usAvailable = false, ukAvailable = true, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = true, canUseOnlineCache = true)
+        )
+        assertEquals(
+            SpeechRoute.ONLINE_CACHE,
+            decideSpeechRoute(Locale.US, "improve", ttsFailed = false, usAvailable = false, ukAvailable = true, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = true, canUseOnlineCache = true)
+        )
+        assertEquals(
+            SpeechRoute.ONLINE_CACHE,
+            decideSpeechRoute(Locale.US, "improve", ttsFailed = true, usAvailable = false, ukAvailable = false, genericEnAvailable = false, zhAvailable = false, onlineFallbackEnabled = true, canUseOnlineCache = true)
+        )
+        assertEquals(
+            SpeechRoute.SYSTEM_FALLBACK,
+            decideSpeechRoute(Locale.UK, "improve", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = false, canUseOnlineCache = true)
+        )
+        assertEquals(
+            SpeechRoute.SYSTEM_EXACT,
+            decideSpeechRoute(Locale.CHINA, "改善", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = true, canUseOnlineCache = true)
+        )
 
         val fakeMp3 = ByteArray(512).apply {
             this[0] = 'I'.code.toByte()
@@ -260,8 +313,48 @@ class PracticeToolsTest {
 
             assertEquals(2, cache.clear())
             assertEquals(0, cache.cachedCount())
+
+            // Fallback chain skips a failing primary source and caches under the working backup source.
+            val customBad = VoiceSourceOption("custom_bad", "Bad", "", "https://bad.example.com/{text}", "https://bad.example.com/{text}", builtIn = false)
+            val customOk = VoiceSourceOption("custom_ok", "Good", "", "https://good.example.com/{accent}/{text}", "https://good.example.com/{accent}/{text}", builtIn = false)
+            val fallbackCache = OnlinePronunciationCache(tmpDir) { url ->
+                if ("good.example.com" in url) fakeMp3 else null
+            }
+            val hit = fallbackCache.getOrFetchWithFallback("improve", Accent.UK, listOf(customBad, customOk), allowNetwork = true)
+            assertNotNull(hit)
+            assertEquals("custom_ok", hit!!.sourceId)
+            assertFalse(hit.fromCache)
+            val secondHit = fallbackCache.getOrFetchWithFallback("improve", Accent.UK, listOf(customBad, customOk), allowNetwork = false)
+            assertNotNull(secondHit)
+            assertTrue(secondHit!!.fromCache)
+            assertEquals("custom_ok", secondHit.sourceId)
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test fun listeningMp3HeaderCheckAndSkillAttemptReviewSync() {
+        val validId3 = byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 3, 0, 0)
+        val validSync = byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x00)
+        val htmlPage = "<html>404</html>".toByteArray()
+        assertTrue(com.anonenglish.app.data.isLikelyListeningMp3Header(validId3, validId3.size))
+        assertTrue(com.anonenglish.app.data.isLikelyListeningMp3Header(validSync, validSync.size))
+        assertFalse(com.anonenglish.app.data.isLikelyListeningMp3Header(htmlPage, htmlPage.size))
+
+        val cet4 = File("src/main/assets/exams_cet4.json").inputStream().use { ExamCatalog(null).parseStream(it) }
+        val paper = cet4.first()
+        val passage = paper.careful.first()
+        val firstQ = passage.questions.first()
+        val wrong = listOf("A", "B", "C", "D").first { it != firstQ.answer }
+        val attempt = buildSkillReadingAttempt(paper, passage, mapOf(firstQ.no to wrong), now = 1000L)
+        assertNotNull(attempt)
+        assertEquals(0, attempt!!.correctCount)
+        assertEquals(passage.questions.size, attempt.totalCount)
+        val review = reviewItems(listOf(attempt), cet4, emptyList())
+        assertEquals(1, review.size)
+        assertEquals(firstQ.no, review.single().no)
+        // Re-submitting the same question with the right answer clears it from the mistake notebook.
+        val fixed = buildSkillReadingAttempt(paper, passage, mapOf(firstQ.no to firstQ.answer), now = 2000L)!!
+        assertTrue(reviewItems(listOf(attempt, fixed), cet4, emptyList()).isEmpty())
     }
 }

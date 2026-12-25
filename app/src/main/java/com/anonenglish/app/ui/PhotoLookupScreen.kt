@@ -131,7 +131,7 @@ fun PhotoLookupScreen(
                         .fillMaxWidth()
                         .heightIn(max = 200.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFFF3F3F7))
+                        .background(CardSubtle)
                 )
                 Spacer(Modifier.height(10.dp))
                 if (aiConfig.isOnlineReady) {
@@ -226,7 +226,7 @@ fun PhotoLookupScreen(
                                 }
                             },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (checked) SoftAccent.copy(alpha = 0.4f) else Color(0xFFFAF9FB),
+                            color = if (checked) SoftAccent.copy(alpha = 0.4f) else CardSubtle,
                             border = BorderStroke(1.dp, if (checked) AccentColor.copy(alpha = 0.5f) else Line),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -259,7 +259,7 @@ fun PhotoLookupScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 if (importedDone) {
-                    Text("已将勾选词汇加入${state.level.title}生词本！", color = Color(0xFF1F7A54), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("已将勾选词汇加入${state.level.title}生词本！", color = SuccessInk, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
                 MainAction(
                     label = "确认加入生词本（${selectedKeys.size} 词）",

@@ -3,11 +3,13 @@ package com.anonenglish.app
 import android.app.Application
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.room.Room
+import com.anonenglish.app.data.ListeningAudioCacheManager
 import com.anonenglish.app.data.RoomStudyRepository
 import com.anonenglish.app.data.StudyRepository
 import com.anonenglish.app.data.local.StudyDatabase
 
 class AnonApplication : Application() {
+    val listeningAudioCache by lazy { ListeningAudioCacheManager(this) }
     val portrait by lazy {
         android.graphics.BitmapFactory.decodeResource(resources, R.drawable.reading_portrait).asImageBitmap()
     }

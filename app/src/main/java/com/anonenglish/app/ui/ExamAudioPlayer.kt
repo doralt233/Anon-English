@@ -1,6 +1,8 @@
 package com.anonenglish.app.ui
 
 import android.content.Context
+import android.net.Uri
+import com.anonenglish.app.data.ListeningAudioCacheManager
 import com.anonenglish.app.ui.components.withFeedback
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
@@ -30,7 +32,8 @@ data class ExamAudioState(
     val durationMs: Int = 0,
     val rate: Float = 1f,
     val error: String? = null,
-    val noise: NoiseMode = NoiseMode.LIGHT
+    val noise: NoiseMode = NoiseMode.LIGHT,
+    val isOfflineCached: Boolean = false
 )
 
 @Composable
@@ -76,7 +79,13 @@ class ExamAudioPlayer(context: Context) {
     val state: StateFlow<ExamAudioState> = _state.asStateFlow()
     private var player: ExoPlayer? = null
     private var currentUrl: String? = null
+    private var currentSourceUri: String? = null
     private var ticker: Job? = null
+
+    fun refreshCacheStatus(url: String) {
+        val cached = ListeningAudioCacheManager.cachedFile(app, url) != null
+        _state.value = _state.value.copy(isOfflineCached = cached)
+    }
 
     private fun newPlayer(): ExoPlayer {
         val factory = object : DefaultRenderersFactory(app) {
@@ -105,7 +114,10 @@ class ExamAudioPlayer(context: Context) {
         _state.value = _state.value.copy(
             status = status, durationMs = p.duration.coerceAtLeast(0).toInt(),
             positionMs = p.currentPosition.coerceAtLeast(0).toInt(),
-            error = if (status == AudioStatus.ERROR) "听力加载失败，请检查网络后重试。仍可对照选项练习。" else null
+            error = if (status == AudioStatus.ERROR) {
+                if (_state.value.isOfflineCached) "离线音频播放异常，可在设置中删除后重新下载。"
+                else "听力加载失败，请检查网络或前往「设置 → 真题听力离线缓存」下载后重试。仍可对照选项练习。"
+            } else null
         )
         if (status != AudioStatus.PLAYING) {
             ticker?.cancel()
@@ -131,9 +143,14 @@ class ExamAudioPlayer(context: Context) {
     private fun start(url: String, target: Long?) {
         runCatching {
             val p = player ?: newPlayer().also { player = it }
-            if (url != currentUrl) {
-                p.setMediaItem(MediaItem.fromUri(url), target ?: 0L)
+            val localFile = ListeningAudioCacheManager.cachedFile(app, url)
+            val resolvedUri = if (localFile != null) Uri.fromFile(localFile) else Uri.parse(url)
+            val uriString = resolvedUri.toString()
+            _state.value = _state.value.copy(isOfflineCached = localFile != null)
+            if (url != currentUrl || uriString != currentSourceUri) {
+                p.setMediaItem(MediaItem.fromUri(resolvedUri), target ?: 0L)
                 currentUrl = url
+                currentSourceUri = uriString
             } else if (target != null || p.playbackState == Player.STATE_ENDED) {
                 p.seekTo(target ?: 0L)
             }
@@ -146,6 +163,7 @@ class ExamAudioPlayer(context: Context) {
             player?.release()
             player = null
             currentUrl = null
+            currentSourceUri = null
             _state.value = _state.value.copy(status = AudioStatus.ERROR, error = "无法初始化听力，请重试。")
         }
     }

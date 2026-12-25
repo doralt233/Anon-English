@@ -33,17 +33,17 @@ class StudyDatabaseTest {
         }
     }
 
-    @Test fun voicePackCoversWholeCatalog() {
-        val index = com.anonenglish.app.ui.OfflineVoices.load(context)
-        val words = starterWords + com.anonenglish.app.data.VocabCatalog.loadAll(context.assets)
-        for(w in words) {
-            assertTrue(w.english, index.containsKey(w.english.trim().lowercase()))
-            assertTrue(w.example, index.containsKey(w.example.trim().lowercase()))
+    @Test fun themeModePersistsAndDefaultsToSystem() = runBlocking {
+        withDb {
+            val prefs = context.getSharedPreferences("theme_mode_test", 0)
+            prefs.edit().clear().commit()
+            val repo = RoomStudyRepository(this, prefs)
+            assertEquals(ThemeMode.SYSTEM, repo.themeMode())
+            repo.themeMode(ThemeMode.DARK)
+            assertEquals(ThemeMode.DARK, repo.themeMode())
+            repo.themeMode(ThemeMode.LIGHT)
+            assertEquals(ThemeMode.LIGHT, repo.themeMode())
         }
-        for (lesson in com.anonenglish.app.data.lessons) for (line in lesson.sentences)
-            assertTrue(line.en, index.containsKey(line.en.trim().lowercase()))
-        for(q in com.anonenglish.app.ui.pairs+com.anonenglish.app.ui.phrases)
-            assertTrue(q.sentence,index.containsKey(q.sentence.replace("___",q.answer).lowercase()))
     }
 
     @Test fun unfinishedOnlineGradingCanBeSavedLocallyExactlyOnce() {

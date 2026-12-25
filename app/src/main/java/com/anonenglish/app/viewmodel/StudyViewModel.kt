@@ -78,10 +78,12 @@ class StudyViewModel(private val repository: StudyRepository) : ViewModel() {
     private val plan = MutableStateFlow(planFor(repository.activeLevel()))
     private val saving = MutableStateFlow(false)
     private val _style = MutableStateFlow(repository.style())
+    private val _themeMode = MutableStateFlow(repository.themeMode())
     private val _accent = MutableStateFlow(repository.accent())
     private val _aiConfig = MutableStateFlow(repository.aiConfig())
     private val _showTutorial = MutableStateFlow(!repository.tutorialSeen())
     val style = _style.asStateFlow()
+    val themeMode = _themeMode.asStateFlow()
     val accent = _accent.asStateFlow()
     val aiConfig = _aiConfig.asStateFlow()
     val showTutorial = _showTutorial.asStateFlow()
@@ -171,6 +173,20 @@ class StudyViewModel(private val repository: StudyRepository) : ViewModel() {
     fun changeStyle(style: Style) {
         repository.style(style)
         _style.value = style
+    }
+
+    fun changeThemeMode(mode: ThemeMode) {
+        repository.themeMode(mode)
+        _themeMode.value = mode
+    }
+
+    /** Refreshes in-memory preference flows after restoring an extended local backup. */
+    fun reloadPreferencesFromRepository() {
+        _style.value = repository.style()
+        _themeMode.value = repository.themeMode()
+        _accent.value = repository.accent()
+        _aiConfig.value = repository.aiConfig()
+        plan.value = planFor(plan.value.level, plan.value.today).copy(revision = plan.value.revision + 1)
     }
 
     fun changeAccent(accent: Accent) {

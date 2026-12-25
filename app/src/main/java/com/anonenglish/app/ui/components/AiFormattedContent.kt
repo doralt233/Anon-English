@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anonenglish.app.ui.theme.AccentColor
+import com.anonenglish.app.ui.theme.CardSubtle
 import com.anonenglish.app.ui.theme.Line
 import com.anonenglish.app.ui.theme.Muted
 import com.anonenglish.app.ui.theme.SoftAccent
@@ -271,7 +272,7 @@ fun AiFormattedContent(
             if (section.title != null && hasMultipleSections) {
                 Surface(
                     shape = RoundedCornerShape(if (compact) 12.dp else 14.dp),
-                    color = if (compact) SoftAccent.copy(alpha = 0.25f) else Color(0xFFFAF9FB),
+                    color = if (compact) SoftAccent.copy(alpha = 0.25f) else CardSubtle,
                     border = BorderStroke(1.dp, Line),
                     modifier = Modifier.fillMaxWidth()
                 ) {

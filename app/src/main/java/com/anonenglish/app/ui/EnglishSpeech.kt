@@ -12,11 +12,8 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.widget.Toast
-import com.anonenglish.app.model.Accent
-import com.anonenglish.app.model.LessonLine
-import com.anonenglish.app.model.SentencePlayer
+import com.anonenglish.app.model.*
 import java.io.File
-import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -44,23 +41,23 @@ internal fun normalizeVoiceKey(text: String): String =
         .replace(Regex("\\s+"), " ")
         .lowercase(Locale.ROOT)
 
-private val onlineCandidateRegex = Regex("^[A-Za-z][A-Za-z'\\- ]{0,58}[A-Za-z.!?]?$")
+private val hasAsciiLetterRegex = Regex("[A-Za-z]")
+private val hasCjkRegex = Regex("[\\u4E00-\\u9FFF]")
 
 internal fun isOnlinePronunciationCandidate(text: String, locale: Locale): Boolean {
     if (!locale.language.equals("en", ignoreCase = true)) return false
-    val cleaned = normalizeVoiceKey(text).trimEnd('.', '!', '?', ',', ';', ':').trim()
-    if (cleaned.isEmpty() || cleaned.length > 60) return false
-    val wordCount = cleaned.split(' ').count { it.isNotBlank() }
-    if (wordCount !in 1..4) return false
-    return onlineCandidateRegex.matches(cleaned)
+    val cleaned = normalizeVoiceKey(text).trim()
+    if (cleaned.isEmpty() || cleaned.length > 1200) return false
+    if (!hasAsciiLetterRegex.containsMatchIn(cleaned) || hasCjkRegex.containsMatchIn(cleaned)) return false
+    return true
 }
 
-internal fun onlinePronunciationUrl(text: String, accent: Accent): String {
-    val cleaned = normalizeVoiceKey(text).trimEnd('.', '!', '?', ',', ';', ':').trim()
-    val encoded = URLEncoder.encode(cleaned, Charsets.UTF_8.name())
-    val type = if (accent == Accent.UK) 1 else 2
-    return "https://dict.youdao.com/dictvoice?audio=$encoded&type=$type"
-}
+internal fun onlinePronunciationUrl(
+    text: String,
+    accent: Accent,
+    source: VoiceSourceOption = builtInVoiceSources.first()
+): String = renderVoiceUrl(source.templateFor(accent), normalizeVoiceKey(text).trimEnd('.', '!', '?', ',', ';', ':').trim(), accent)
+    ?: renderVoiceUrl(builtInVoiceSources.first().templateFor(accent), normalizeVoiceKey(text), accent).orEmpty()
 
 internal fun isLikelyAudioPayload(bytes: ByteArray): Boolean {
     if (bytes.size < 256 || bytes.size > 2 * 1024 * 1024) return false
@@ -106,18 +103,81 @@ internal fun selectMatchingVoice(voices: Collection<Voice>, locale: Locale): Voi
     ).firstOrNull()
 }
 
-internal data class OnlineAudioHit(val file: File, val fromCache: Boolean)
+internal enum class SpeechRoute {
+    SYSTEM_EXACT,
+    ONLINE_CACHE,
+    SYSTEM_FALLBACK,
+    UNAVAILABLE
+}
+
+internal fun decideSpeechRoute(
+    locale: Locale,
+    text: String,
+    ttsFailed: Boolean,
+    usAvailable: Boolean,
+    ukAvailable: Boolean,
+    genericEnAvailable: Boolean,
+    zhAvailable: Boolean,
+    onlineFallbackEnabled: Boolean,
+    canUseOnlineCache: Boolean
+): SpeechRoute {
+    if (locale.language.equals("zh", ignoreCase = true)) {
+        return if (!ttsFailed && zhAvailable) SpeechRoute.SYSTEM_EXACT else SpeechRoute.UNAVAILABLE
+    }
+    if (!locale.language.equals("en", ignoreCase = true)) {
+        return if (!ttsFailed) SpeechRoute.SYSTEM_EXACT else SpeechRoute.UNAVAILABLE
+    }
+    val exactSystemAvailable = when (locale.country.uppercase(Locale.ROOT)) {
+        "GB" -> !ttsFailed && ukAvailable
+        "US" -> !ttsFailed && usAvailable
+        else -> !ttsFailed && genericEnAvailable
+    }
+    if (exactSystemAvailable) return SpeechRoute.SYSTEM_EXACT
+    if (onlineFallbackEnabled && canUseOnlineCache && isOnlinePronunciationCandidate(text, locale)) {
+        return SpeechRoute.ONLINE_CACHE
+    }
+    if (!ttsFailed && genericEnAvailable) return SpeechRoute.SYSTEM_FALLBACK
+    return SpeechRoute.UNAVAILABLE
+}
+
+internal data class OnlineAudioHit(
+    val file: File,
+    val fromCache: Boolean,
+    val sourceId: String = "youdao",
+    val sourceName: String = "有道词典语音"
+)
 
 internal class OnlinePronunciationCache(
     private val rootDir: File,
     private val fetcher: (String) -> ByteArray? = defaultFetcher
 ) {
-    fun cacheFileFor(text: String, accent: Accent): File {
+    private fun safeSourceKey(sourceId: String): String =
+        sourceId.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_-]"), "_").ifBlank { "youdao" }
+
+    fun cacheFileFor(text: String, accent: Accent, sourceId: String = "youdao"): File {
         val cleaned = normalizeVoiceKey(text).trimEnd('.', '!', '?', ',', ';', ':').trim()
         val digest = MessageDigest.getInstance("SHA-256").digest(cleaned.toByteArray(Charsets.UTF_8))
         val hex = digest.take(12).joinToString("") { "%02x".format(it) }
         val sub = File(rootDir, if (accent == Accent.UK) "uk" else "us")
-        return File(sub, "$hex.mp3")
+        val key = safeSourceKey(sourceId)
+        val fileName = if (key == "youdao") "$hex.mp3" else "${key}_$hex.mp3"
+        return File(sub, fileName)
+    }
+
+    fun getCached(text: String, accent: Accent, source: VoiceSourceOption = builtInVoiceSources.first()): OnlineAudioHit? {
+        val target = cacheFileFor(text, accent, source.id)
+        if (target.isFile && target.length() >= 256L) {
+            runCatching { target.setLastModified(System.currentTimeMillis()) }
+            return OnlineAudioHit(target, fromCache = true, sourceId = source.id, sourceName = source.name)
+        }
+        return null
+    }
+
+    fun getAnyCached(text: String, accent: Accent, sources: List<VoiceSourceOption>): OnlineAudioHit? {
+        for (src in sources) {
+            getCached(text, accent, src)?.let { return it }
+        }
+        return null
     }
 
     fun cachedCount(): Int {
@@ -125,6 +185,13 @@ internal class OnlinePronunciationCache(
         val uk = File(rootDir, "uk").listFiles { f -> f.isFile && f.extension == "mp3" }?.size ?: 0
         val us = File(rootDir, "us").listFiles { f -> f.isFile && f.extension == "mp3" }?.size ?: 0
         return uk + us
+    }
+
+    fun cachedBytes(): Long {
+        if (!rootDir.isDirectory) return 0L
+        return listOf("uk", "us").sumOf { dir ->
+            File(rootDir, dir).listFiles { f -> f.isFile && f.extension == "mp3" }?.sumOf { it.length() } ?: 0L
+        }
     }
 
     fun clear(): Int {
@@ -139,34 +206,55 @@ internal class OnlinePronunciationCache(
         return removed
     }
 
-    fun getOrFetch(text: String, accent: Accent): OnlineAudioHit? {
-        val target = cacheFileFor(text, accent)
-        if (target.isFile && target.length() >= 256L) {
-            runCatching { target.setLastModified(System.currentTimeMillis()) }
-            return OnlineAudioHit(target, fromCache = true)
+    fun getOrFetch(text: String, accent: Accent, allowNetwork: Boolean = true): OnlineAudioHit? =
+        getOrFetchWithFallback(text, accent, listOf(builtInVoiceSources.first()), allowNetwork)
+
+    fun getOrFetchWithFallback(
+        text: String,
+        accent: Accent,
+        sources: List<VoiceSourceOption>,
+        allowNetwork: Boolean = true
+    ): OnlineAudioHit? {
+        val ordered = if (sources.isEmpty()) listOf(builtInVoiceSources.first()) else sources
+        val primary = ordered.first()
+        // 1. Prefer an existing local cache hit for the selected primary source.
+        getCached(text, accent, primary)?.let { return it }
+        // 2. If offline, fall back to any cached backup source.
+        if (!allowNetwork) {
+            return getAnyCached(text, accent, ordered.drop(1))
         }
-        val url = onlinePronunciationUrl(text, accent)
-        val payload = runCatching { fetcher(url) }.getOrNull() ?: return null
-        if (!isLikelyAudioPayload(payload)) return null
-        val parent = target.parentFile ?: return null
-        parent.mkdirs()
-        val part = File(parent, "${target.name}.${System.nanoTime()}.part")
-        return try {
-            part.writeBytes(payload)
-            if (target.exists()) target.delete()
-            if (!part.renameTo(target)) {
-                part.copyTo(target, overwrite = true)
-                part.delete()
+        // 3. Try fetching along the source chain; if a backup already has a local cache hit, use it before hitting network.
+        for (src in ordered) {
+            if (src.id != primary.id) {
+                getCached(text, accent, src)?.let { return it }
             }
-            trimIfOversized()
-            OnlineAudioHit(target, fromCache = false)
-        } catch (_: Exception) {
-            runCatching { part.delete() }
-            null
+            val cleaned = normalizeVoiceKey(text).trimEnd('.', '!', '?', ',', ';', ':').trim()
+            val url = renderVoiceUrl(src.templateFor(accent), cleaned, accent) ?: continue
+            val payload = runCatching { fetcher(url) }.getOrNull() ?: continue
+            if (!isLikelyAudioPayload(payload)) continue
+            val target = cacheFileFor(text, accent, src.id)
+            val parent = target.parentFile ?: continue
+            parent.mkdirs()
+            val part = File(parent, "${target.name}.${System.nanoTime()}.part")
+            val saved = try {
+                part.writeBytes(payload)
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    part.copyTo(target, overwrite = true)
+                    part.delete()
+                }
+                trimIfOversized()
+                OnlineAudioHit(target, fromCache = false, sourceId = src.id, sourceName = src.name)
+            } catch (_: Exception) {
+                runCatching { part.delete() }
+                null
+            }
+            if (saved != null) return saved
         }
+        return null
     }
 
-    private fun trimIfOversized(maxFiles: Int = 1200) {
+    private fun trimIfOversized(maxFiles: Int = 1800) {
         val all = listOf("uk", "us")
             .flatMap { File(rootDir, it).listFiles { f -> f.isFile && f.extension == "mp3" }?.toList().orEmpty() }
         if (all.size <= maxFiles) return
@@ -179,8 +267,8 @@ internal class OnlinePronunciationCache(
         private val client: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(2500, TimeUnit.MILLISECONDS)
-                .readTimeout(3500, TimeUnit.MILLISECONDS)
-                .callTimeout(5000, TimeUnit.MILLISECONDS)
+                .readTimeout(4500, TimeUnit.MILLISECONDS)
+                .callTimeout(6500, TimeUnit.MILLISECONDS)
                 .followRedirects(true)
                 .build()
         }
@@ -199,18 +287,15 @@ internal class OnlinePronunciationCache(
     }
 }
 
-internal data class Clip(val offset: Long, val length: Long)
-
 data class TtsEngineInfo(
     val packageName: String,
     val label: String
 )
 
 data class VoiceDiagnostics(
-    val offlineLoaded: Boolean = false,
-    val offlineCount: Int = 0,
     val onlineEnabled: Boolean = true,
     val onlineCacheCount: Int = 0,
+    val onlineCacheBytes: Long = 0L,
     val ttsReady: Boolean = false,
     val ttsFailed: Boolean = false,
     val usAvailable: Boolean = false,
@@ -220,53 +305,18 @@ data class VoiceDiagnostics(
     val lastSource: String = "",
     val selectedEngine: String = "",
     val availableEngines: List<TtsEngineInfo> = emptyList(),
-    val lastErrorCategory: String = ""
+    val lastErrorCategory: String = "",
+    val selectedSourceId: String = "youdao",
+    val selectedSourceName: String = "有道词典语音",
+    val autoFallbackSources: Boolean = true,
+    val availableSources: List<VoiceSourceOption> = builtInVoiceSources,
+    val customSources: List<CustomVoiceSource> = emptyList()
 )
-
-internal object OfflineVoices {
-    @Volatile private var index: Map<String, Clip>? = null
-    private val lookupCache = java.util.concurrent.ConcurrentHashMap<String, Clip>()
-
-    @Synchronized fun load(c: Context): Map<String, Clip> {
-        index?.let { return it }
-        val entries = HashMap<String, Clip>(20000)
-        runCatching {
-            c.assets.open("voice.tsv").bufferedReader().useLines { lines ->
-                lines.forEach { row ->
-                    val parts = row.split('\t', limit = 3)
-                    if (parts.size == 3) {
-                        val off = parts[0].toLongOrNull() ?: return@forEach
-                        val len = parts[1].toLongOrNull() ?: return@forEach
-                        entries[parts[2]] = Clip(off, len)
-                    }
-                }
-            }
-        }
-        index = entries
-        return entries
-    }
-
-    fun find(c: Context, rawText: String): Clip? {
-        val exact = rawText.trim().lowercase(Locale.ROOT)
-        if (exact.isEmpty()) return null
-        lookupCache[exact]?.let { return it }
-        val map = load(c)
-        val hit = map[exact]
-            ?: run {
-                val norm = normalizeVoiceKey(rawText)
-                map[norm] ?: map[norm.trimEnd('.', '!', '?', ' ')]
-            }
-        if (hit != null && lookupCache.size < 256) lookupCache[exact] = hit
-        return hit
-    }
-
-    fun count(): Int = index?.size ?: 0
-    fun isLoaded(): Boolean = index != null
-}
 
 class EnglishSpeech(context: Context, private val quiet: Boolean = false) : SentencePlayer {
     private val app = context.applicationContext
     private val voicePrefs = app.getSharedPreferences("voice", 0)
+    private val sourceStore = VoiceSourceStore(voicePrefs)
     private val audioManager = app.getSystemService(AudioManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val main = Handler(Looper.getMainLooper())
@@ -289,47 +339,129 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
         val rate: Float,
         val locale: Locale,
         val done: (Boolean) -> Unit,
-        var online: Boolean = false,
-        var packed: Boolean = false,
-        var system: Boolean = false
+        var onlineAttempted: Boolean = false,
+        var systemExactAttempted: Boolean = false,
+        var systemFallbackAttempted: Boolean = false,
+        var waitingInit: Boolean = false,
+        var activeSystem: Boolean = false
     )
 
     private val onlineCache = OnlinePronunciationCache(File(app.cacheDir, "online_pronunciation"))
+    @Volatile private var sourceConfig: VoiceSourceConfig = sourceStore.load()
     private var current: Request? = null
+    private var onlineJob: Job? = null
+    private var prefetchJob: Job? = null
     private var ready = false
     private var failed = false
-    private var englishTtsUnavailable = false
+    private var usAvailable = false
+    private var ukAvailable = false
+    private var genericEnAvailable = false
+    private var zhAvailable = false
     private var engine: TextToSpeech? = null
     private var player: MediaPlayer? = null
     private var sequence = 0L
     private var accent = Accent.US
     private var generation = 0
-    private val timeout = Runnable { current?.let { tryPack(it) } }
-
-    private val _diagnostics = MutableStateFlow(
-        VoiceDiagnostics(
-            offlineLoaded = OfflineVoices.isLoaded(),
-            offlineCount = OfflineVoices.count(),
-            onlineEnabled = voicePrefs.getBoolean(KEY_ONLINE_PRONUNCIATION, true),
-            selectedEngine = voicePrefs.getString("tts_engine", "").orEmpty()
-        )
-    )
-    val diagnostics: StateFlow<VoiceDiagnostics> = _diagnostics.asStateFlow()
-
-    init {
-        // Warm up the offline voice index and online cache count off the main thread.
-        scope.launch(Dispatchers.IO) {
-            val map = runCatching { OfflineVoices.load(app) }.getOrNull()
-            val cached = runCatching { onlineCache.cachedCount() }.getOrDefault(0)
-            _diagnostics.value = _diagnostics.value.copy(
-                offlineLoaded = map != null || _diagnostics.value.offlineLoaded,
-                offlineCount = map?.size ?: _diagnostics.value.offlineCount,
-                onlineCacheCount = cached
-            )
+    private val timeout = Runnable {
+        val active = current ?: return@Runnable
+        if (active.waitingInit) {
+            active.waitingInit = false
+            tryOnlineFallback(active)
+        } else if (active.activeSystem) {
+            onSystemSpeakFailed(active)
         }
     }
 
-    private fun preferOffline(): Boolean = voicePrefs.getBoolean("offline", false)
+    private val _diagnostics = MutableStateFlow(buildInitialDiagnostics())
+    val diagnostics: StateFlow<VoiceDiagnostics> = _diagnostics.asStateFlow()
+
+    private fun buildInitialDiagnostics(): VoiceDiagnostics {
+        val cfg = sourceConfig
+        val sel = cfg.selectedSource()
+        return VoiceDiagnostics(
+            onlineEnabled = voicePrefs.getBoolean(KEY_ONLINE_PRONUNCIATION, true),
+            selectedEngine = voicePrefs.getString("tts_engine", "").orEmpty(),
+            selectedSourceId = sel.id,
+            selectedSourceName = sel.name,
+            autoFallbackSources = cfg.autoFallback,
+            availableSources = cfg.allSources(),
+            customSources = cfg.customSources
+        )
+    }
+
+    init {
+        refreshCacheMetrics()
+        if (allowLiveOnlineFetch()) {
+            initEngineIfNeeded()
+        }
+    }
+
+    private fun refreshCacheMetrics() {
+        scope.launch(Dispatchers.IO) {
+            val count = runCatching { onlineCache.cachedCount() }.getOrDefault(0)
+            val bytes = runCatching { onlineCache.cachedBytes() }.getOrDefault(0L)
+            _diagnostics.value = _diagnostics.value.copy(onlineCacheCount = count, onlineCacheBytes = bytes)
+        }
+    }
+
+    private fun publishSourceConfig(cfg: VoiceSourceConfig) {
+        sourceConfig = cfg
+        val sel = cfg.selectedSource()
+        _diagnostics.value = _diagnostics.value.copy(
+            selectedSourceId = sel.id,
+            selectedSourceName = sel.name,
+            autoFallbackSources = cfg.autoFallback,
+            availableSources = cfg.allSources(),
+            customSources = cfg.customSources
+        )
+    }
+
+    fun reloadVoiceSourceConfig() {
+        val cfg = sourceStore.load()
+        publishSourceConfig(cfg)
+        _diagnostics.value = _diagnostics.value.copy(
+            onlineEnabled = voicePrefs.getBoolean(KEY_ONLINE_PRONUNCIATION, true)
+        )
+        refreshCacheMetrics()
+    }
+
+    fun selectVoiceSource(sourceId: String) {
+        val updated = sourceConfig.copy(selectedSourceId = sourceId)
+        sourceStore.save(updated)
+        publishSourceConfig(sourceStore.load())
+    }
+
+    fun setAutoFallbackSources(enabled: Boolean) {
+        val updated = sourceConfig.copy(autoFallback = enabled)
+        sourceStore.save(updated)
+        publishSourceConfig(sourceStore.load())
+    }
+
+    fun saveCustomVoiceSource(source: CustomVoiceSource): Boolean {
+        if (!validateVoiceUrlTemplate(source.usUrlTemplate)) return false
+        if (source.ukUrlTemplate.isNotBlank() && !validateVoiceUrlTemplate(source.ukUrlTemplate)) return false
+        val id = source.id.ifBlank { VoiceSourceStore.newCustomId(sourceConfig.customSources) }
+        val clean = source.copy(
+            id = id,
+            name = source.name.trim().ifBlank { "自定义发音源" },
+            usUrlTemplate = source.usUrlTemplate.trim(),
+            ukUrlTemplate = source.ukUrlTemplate.trim(),
+            note = source.note.trim()
+        )
+        val others = sourceConfig.customSources.filter { it.id != id }
+        val updated = sourceConfig.copy(selectedSourceId = id, customSources = others + clean)
+        sourceStore.save(updated)
+        publishSourceConfig(sourceStore.load())
+        return true
+    }
+
+    fun deleteCustomVoiceSource(sourceId: String) {
+        val remaining = sourceConfig.customSources.filter { it.id != sourceId }
+        val nextSelected = if (sourceConfig.selectedSourceId == sourceId) "youdao" else sourceConfig.selectedSourceId
+        val updated = sourceConfig.copy(selectedSourceId = nextSelected, customSources = remaining)
+        sourceStore.save(updated)
+        publishSourceConfig(sourceStore.load())
+    }
 
     fun isOnlinePronunciationEnabled(): Boolean = voicePrefs.getBoolean(KEY_ONLINE_PRONUNCIATION, true)
 
@@ -341,7 +473,7 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
     fun clearOnlineCache() {
         scope.launch(Dispatchers.IO) {
             onlineCache.clear()
-            _diagnostics.value = _diagnostics.value.copy(onlineCacheCount = 0)
+            _diagnostics.value = _diagnostics.value.copy(onlineCacheCount = 0, onlineCacheBytes = 0L)
         }
     }
 
@@ -357,6 +489,49 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
 
     fun speak(text: String) = start(text, accent.locale, .88f) {}
 
+    /**
+     * Silently prefetches upcoming word pronunciations in the background ONLY when
+     * the system TTS lacks the active accent and online pronunciation cache is enabled.
+     */
+    fun prefetchNextCards(texts: List<String>) {
+        if (!allowLiveOnlineFetch() || !isOnlinePronunciationEnabled()) return
+        if (!ready && !failed) return
+        val targetAccent = accent
+        val systemHasTarget = !failed && when (targetAccent) {
+            Accent.UK -> ukAvailable
+            Accent.US -> usAvailable
+        }
+        if (systemHasTarget) return
+        val cleanTexts = texts.map { it.trim() }
+            .filter { it.isNotEmpty() && isOnlinePronunciationCandidate(it, targetAccent.locale) }
+            .distinct()
+            .take(3)
+        if (cleanTexts.isEmpty()) return
+        val candidates = sourceConfig.orderedCandidates()
+        val maxSeg = candidates.firstOrNull()?.maxSegmentChars ?: 140
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch(Dispatchers.IO) {
+            var fetchedAny = false
+            for (t in cleanTexts) {
+                if (!isActive) break
+                val segs = splitLongSpeechSegments(t, maxSeg).take(2)
+                for (seg in segs) {
+                    if (!isActive) break
+                    if (onlineCache.getCached(seg, targetAccent, candidates.first()) != null) continue
+                    val hit = runCatching {
+                        onlineCache.getOrFetchWithFallback(seg, targetAccent, candidates, allowNetwork = true)
+                    }.getOrNull()
+                    if (hit != null && !hit.fromCache) fetchedAny = true
+                }
+            }
+            if (fetchedAny && isActive) {
+                val count = runCatching { onlineCache.cachedCount() }.getOrDefault(_diagnostics.value.onlineCacheCount)
+                val bytes = runCatching { onlineCache.cachedBytes() }.getOrDefault(_diagnostics.value.onlineCacheBytes)
+                _diagnostics.value = _diagnostics.value.copy(onlineCacheCount = count, onlineCacheBytes = bytes)
+            }
+        }
+    }
+
     private fun selectedEnginePackage(): String = voicePrefs.getString("tts_engine", "").orEmpty().trim()
 
     fun selectTtsEngine(packageName: String) {
@@ -369,11 +544,14 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
     fun recheckSystemVoice() {
         stop()
         generation++
-        engine?.shutdown()
+        runCatching { engine?.shutdown() }
         engine = null
         ready = false
         failed = false
-        englishTtsUnavailable = false
+        usAvailable = false
+        ukAvailable = false
+        genericEnAvailable = false
+        zhAvailable = false
         _diagnostics.value = _diagnostics.value.copy(
             ttsReady = false,
             ttsFailed = false,
@@ -406,84 +584,291 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
         val r = Request((++sequence).toString(), trimmed, rate, locale, done)
         current = r
         requestTransientFocus()
-        when {
-            locale.language == "en" && preferOffline() -> tryPack(r)
-            isOnlinePronunciationEnabled() && allowLiveOnlineFetch() && isOnlinePronunciationCandidate(trimmed, locale) ->
-                tryOnline(r)
-            locale.language == "en" && englishTtsUnavailable -> tryPack(r)
-            else -> system(r)
+        if (ready || failed) {
+            routeWithKnownSystemState(r)
+        } else {
+            r.waitingInit = true
+            main.postDelayed(timeout, 2200L)
+            if (!initEngineIfNeeded()) {
+                r.waitingInit = false
+                main.removeCallbacks(timeout)
+                routeWithKnownSystemState(r)
+            }
         }
     }
 
-    private fun tryOnline(r: Request) {
-        if (r.online) return fallbackAfterOnline(r)
-        r.online = true
+    private fun routeWithKnownSystemState(r: Request) {
+        if (current !== r) return
+        val accentTarget = if (r.locale.country.equals("GB", ignoreCase = true)) Accent.UK else Accent.US
+        val candidates = sourceConfig.orderedCandidates()
+        val firstSeg = splitLongSpeechSegments(r.text, candidates.first().maxSegmentChars).firstOrNull().orEmpty()
+        val hasLocalCache = r.locale.language.equals("en", true) && firstSeg.isNotEmpty() &&
+            onlineCache.getAnyCached(firstSeg, accentTarget, candidates) != null
+        val route = decideSpeechRoute(
+            locale = r.locale,
+            text = r.text,
+            ttsFailed = failed,
+            usAvailable = usAvailable,
+            ukAvailable = ukAvailable,
+            genericEnAvailable = genericEnAvailable,
+            zhAvailable = zhAvailable,
+            onlineFallbackEnabled = isOnlinePronunciationEnabled(),
+            canUseOnlineCache = allowLiveOnlineFetch() || hasLocalCache
+        )
+        when (route) {
+            SpeechRoute.SYSTEM_EXACT -> speakWithSystem(r, exactOnly = true)
+            SpeechRoute.ONLINE_CACHE -> tryOnlineFallback(r)
+            SpeechRoute.SYSTEM_FALLBACK -> speakWithSystem(r, exactOnly = false)
+            SpeechRoute.UNAVAILABLE -> {
+                _diagnostics.value = _diagnostics.value.copy(
+                    lastErrorCategory = if (r.locale.language == "en") {
+                        "系统缺少该英语语音，且未能获取联网缓存发音"
+                    } else {
+                        "系统缺少对应语言语音包"
+                    }
+                )
+                finish(r, false)
+            }
+        }
+    }
+
+    private fun speakWithSystem(r: Request, exactOnly: Boolean) {
+        if (current !== r) return
+        val tts = engine
+        if (failed || !ready || tts == null) {
+            onSystemSpeakFailed(r)
+            return
+        }
+        if (exactOnly) {
+            if (r.systemExactAttempted) return onSystemSpeakFailed(r)
+            r.systemExactAttempted = true
+        } else {
+            if (r.systemFallbackAttempted) return finish(r, false)
+            r.systemFallbackAttempted = true
+        }
+        r.activeSystem = true
+        main.removeCallbacks(timeout)
+        main.postDelayed(timeout, 1500L)
+
+        var resolvedLabel = "系统语音"
+        val accepted = runCatching {
+            val voices = runCatching { tts.voices.orEmpty() }.getOrDefault(emptyList())
+            val exactVoice = selectMatchingVoice(voices, r.locale)
+            val boundExact = when {
+                exactVoice != null -> {
+                    tts.setLanguage(exactVoice.locale)
+                    tts.setVoice(exactVoice) == TextToSpeech.SUCCESS
+                }
+                r.locale.country.isNotEmpty() &&
+                    tts.isLanguageAvailable(r.locale) >= TextToSpeech.LANG_COUNTRY_AVAILABLE -> {
+                    tts.setLanguage(r.locale) >= TextToSpeech.LANG_COUNTRY_AVAILABLE
+                }
+                r.locale.country.isEmpty() &&
+                    tts.isLanguageAvailable(r.locale) >= TextToSpeech.LANG_AVAILABLE -> {
+                    tts.setLanguage(r.locale) >= TextToSpeech.LANG_AVAILABLE
+                }
+                else -> false
+            }
+            if (boundExact) {
+                resolvedLabel = when (r.locale.country.uppercase(Locale.ROOT)) {
+                    "GB" -> "系统英音"
+                    "US" -> "系统美音"
+                    "CN" -> "系统中文"
+                    else -> if (r.locale.language == "zh") "系统中文" else "系统语音"
+                }
+            } else if (!exactOnly) {
+                val fallbackChoices = voiceChoices(r.locale).filter { it != r.locale } + listOf(r.locale)
+                val fallback = fallbackChoices.firstOrNull { candidate ->
+                    val v = selectMatchingVoice(voices, candidate)
+                    if (v != null) {
+                        tts.setLanguage(v.locale)
+                        tts.setVoice(v) == TextToSpeech.SUCCESS
+                    } else {
+                        tts.setLanguage(candidate) >= TextToSpeech.LANG_AVAILABLE
+                    }
+                } ?: return@runCatching false
+                resolvedLabel = when {
+                    r.locale.country.equals("GB", true) && fallback.country.equals("US", true) ->
+                        "系统美音（系统缺英音，离线兜底）"
+                    r.locale.country.equals("US", true) && fallback.country.equals("GB", true) ->
+                        "系统英音（系统缺美音，离线兜底）"
+                    r.locale.language == "en" -> "系统通用英语（未分英美）"
+                    r.locale.language == "zh" -> "系统中文"
+                    else -> "系统语音"
+                }
+            } else {
+                return@runCatching false
+            }
+            tts.setSpeechRate(r.rate.coerceIn(0.5f, 2.0f)) != TextToSpeech.ERROR &&
+                tts.speak(r.text, TextToSpeech.QUEUE_FLUSH, null, r.id) == TextToSpeech.SUCCESS
+        }.getOrDefault(false)
+
+        if (!accepted) {
+            main.removeCallbacks(timeout)
+            r.activeSystem = false
+            onSystemSpeakFailed(r)
+        } else {
+            _diagnostics.value = _diagnostics.value.copy(lastSource = resolvedLabel)
+        }
+    }
+
+    private fun onSystemSpeakFailed(r: Request) {
+        if (current !== r) return
+        main.removeCallbacks(timeout)
+        if (r.activeSystem) {
+            r.activeSystem = false
+            if (ready) runCatching { engine?.stop() }
+            val next = r.copy(id = (++sequence).toString(), activeSystem = false)
+            current = next
+            if (!next.onlineAttempted) {
+                tryOnlineFallback(next)
+            } else if (!next.systemFallbackAttempted && !failed && ready && next.locale.language == "en" && genericEnAvailable) {
+                speakWithSystem(next, exactOnly = false)
+            } else {
+                finish(next, false)
+            }
+            return
+        }
+        if (!r.onlineAttempted) {
+            tryOnlineFallback(r)
+        } else if (!r.systemFallbackAttempted && !failed && ready && r.locale.language == "en" && genericEnAvailable) {
+            speakWithSystem(r, exactOnly = false)
+        } else {
+            finish(r, false)
+        }
+    }
+
+    private fun tryOnlineFallback(r: Request) {
+        if (current !== r) return
+        main.removeCallbacks(timeout)
+        if (r.onlineAttempted || !isOnlinePronunciationEnabled() || !isOnlinePronunciationCandidate(r.text, r.locale)) {
+            fallbackAfterOnline(r)
+            return
+        }
+        r.onlineAttempted = true
         val targetAccent = if (r.locale.country.equals("GB", ignoreCase = true)) Accent.UK else Accent.US
-        scope.launch {
-            val hit = withContext(Dispatchers.IO) {
-                runCatching { onlineCache.getOrFetch(r.text, targetAccent) }.getOrNull()
-            }
-            if (current !== r) return@launch
-            if (hit == null) {
-                fallbackAfterOnline(r)
-                return@launch
-            }
-            val preparedPlayer = withContext(Dispatchers.IO) {
-                runCatching {
-                    val p = MediaPlayer()
-                    p.setAudioAttributes(attributes)
-                    p.setDataSource(hit.file.absolutePath)
-                    p
-                }.getOrNull()
-            }
-            if (current !== r) {
-                releasePlayerAsync(preparedPlayer)
-                return@launch
-            }
-            if (preparedPlayer == null) {
-                fallbackAfterOnline(r)
-                return@launch
-            }
-            val sourceLabel = when {
-                targetAccent == Accent.UK && hit.fromCache -> "联网真人英音（已缓存）"
-                targetAccent == Accent.UK -> "联网真人英音"
-                hit.fromCache -> "联网真人美音（已缓存）"
-                else -> "联网真人美音"
-            }
-            val cachedNow = withContext(Dispatchers.IO) { runCatching { onlineCache.cachedCount() }.getOrDefault(_diagnostics.value.onlineCacheCount) }
+        val allowNetwork = allowLiveOnlineFetch()
+        val candidates = sourceConfig.orderedCandidates()
+        val maxSeg = candidates.firstOrNull()?.maxSegmentChars ?: 140
+        val segments = splitLongSpeechSegments(r.text, maxSeg)
+        if (segments.isEmpty()) {
+            fallbackAfterOnline(r)
+            return
+        }
+        onlineJob?.cancel()
+        onlineJob = scope.launch {
+            var nextDeferred: Deferred<OnlineAudioHit?>? = null
             try {
-                val old = player
-                player = preparedPlayer
-                releasePlayerAsync(old)
-                preparedPlayer.setOnErrorListener { mp, _, _ ->
-                    if (player !== mp) releasePlayerAsync(mp)
-                    if (current === r) fallbackAfterOnline(r)
-                    true
-                }
-                preparedPlayer.setOnCompletionListener { finish(r, true) }
-                preparedPlayer.setOnPreparedListener { mp ->
-                    if (current !== r) {
-                        if (player === mp) player = null
-                        releasePlayerAsync(mp)
-                        return@setOnPreparedListener
-                    }
-                    runCatching {
-                        if (r.rate != 1f) {
-                            runCatching { mp.playbackParams = mp.playbackParams.setSpeed(r.rate.coerceIn(0.5f, 2.0f)) }
+                for (index in segments.indices) {
+                    if (current !== r) return@launch
+                    val hit = if (index == 0) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                onlineCache.getOrFetchWithFallback(segments[0], targetAccent, candidates, allowNetwork)
+                            }.getOrNull()
                         }
-                        _diagnostics.value = _diagnostics.value.copy(
-                            lastSource = sourceLabel,
-                            onlineCacheCount = cachedNow,
-                            lastErrorCategory = ""
-                        )
-                        mp.start()
-                    }.onFailure {
+                    } else {
+                        nextDeferred?.await()
+                    }
+                    if (current !== r) return@launch
+                    if (hit == null) {
                         fallbackAfterOnline(r)
+                        return@launch
+                    }
+                    // Pre-fetch the next spoken clause while the current clause is playing.
+                    nextDeferred = if (index + 1 < segments.size) {
+                        val nextText = segments[index + 1]
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                onlineCache.getOrFetchWithFallback(nextText, targetAccent, candidates, allowNetwork)
+                            }.getOrNull()
+                        }
+                    } else null
+
+                    val accentName = if (targetAccent == Accent.UK) "英音" else "美音"
+                    val segSuffix = if (segments.size > 1) "（${index + 1}/${segments.size}段）" else ""
+                    val hitLabel = if (hit.fromCache) "${hit.sourceName} · $accentName（本地缓存）$segSuffix"
+                    else "${hit.sourceName} · $accentName$segSuffix"
+
+                    val played = playLocalAudioFile(r, hit.file, hitLabel)
+                    if (!played) {
+                        if (current === r) fallbackAfterOnline(r)
+                        return@launch
                     }
                 }
-                preparedPlayer.prepareAsync()
-            } catch (_: Exception) {
-                fallbackAfterOnline(r)
+                if (current === r) {
+                    refreshCacheMetrics()
+                    finish(r, true)
+                }
+            } finally {
+                nextDeferred?.cancel()
+            }
+        }
+    }
+
+    private suspend fun playLocalAudioFile(r: Request, file: File, sourceLabel: String): Boolean {
+        val preparedPlayer = withContext(Dispatchers.IO) {
+            runCatching {
+                MediaPlayer().apply {
+                    setAudioAttributes(attributes)
+                    setDataSource(file.absolutePath)
+                }
+            }.getOrNull()
+        }
+        if (current !== r) {
+            releasePlayerAsync(preparedPlayer)
+            return false
+        }
+        if (preparedPlayer == null) return false
+
+        return suspendCancellableCoroutine { cont ->
+            val old = player
+            player = preparedPlayer
+            releasePlayerAsync(old)
+            fun settle(ok: Boolean) {
+                if (cont.isActive) cont.resume(ok)
+            }
+            preparedPlayer.setOnErrorListener { mp, _, _ ->
+                if (player === mp) player = null
+                releasePlayerAsync(mp)
+                settle(false)
+                true
+            }
+            preparedPlayer.setOnCompletionListener { mp ->
+                if (player === mp) player = null
+                releasePlayerAsync(mp)
+                settle(true)
+            }
+            preparedPlayer.setOnPreparedListener { mp ->
+                if (current !== r || !cont.isActive) {
+                    if (player === mp) player = null
+                    releasePlayerAsync(mp)
+                    settle(false)
+                    return@setOnPreparedListener
+                }
+                runCatching {
+                    if (r.rate != 1f) {
+                        runCatching { mp.playbackParams = mp.playbackParams.setSpeed(r.rate.coerceIn(0.5f, 2.0f)) }
+                    }
+                    _diagnostics.value = _diagnostics.value.copy(
+                        lastSource = sourceLabel,
+                        lastErrorCategory = ""
+                    )
+                    mp.start()
+                }.onFailure {
+                    if (player === mp) player = null
+                    releasePlayerAsync(mp)
+                    settle(false)
+                }
+            }
+            cont.invokeOnCancellation {
+                if (player === preparedPlayer) player = null
+                releasePlayerAsync(preparedPlayer)
+            }
+            runCatching { preparedPlayer.prepareAsync() }.onFailure {
+                if (player === preparedPlayer) player = null
+                releasePlayerAsync(preparedPlayer)
+                settle(false)
             }
         }
     }
@@ -493,7 +878,14 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
         val old = player
         player = null
         releasePlayerAsync(old)
-        if (!failed && !englishTtsUnavailable) system(r) else tryPack(r)
+        if (!failed && ready && !r.systemFallbackAttempted && r.locale.language == "en" && genericEnAvailable) {
+            speakWithSystem(r, exactOnly = false)
+        } else {
+            _diagnostics.value = _diagnostics.value.copy(
+                lastErrorCategory = "系统无该口音且联网缓存获取失败，可在语音设置中切换或自定义发音源"
+            )
+            finish(r, false)
+        }
     }
 
     private fun requestTransientFocus() {
@@ -537,62 +929,60 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
             _diagnostics.value = _diagnostics.value.copy(
                 ttsReady = false,
                 ttsFailed = true,
-                lastErrorCategory = "系统语音引擎初始化失败"
+                lastErrorCategory = "系统语音引擎初始化失败，将使用联网缓存发音"
             )
             false
         }
-    }
-
-    private fun system(r: Request) {
-        if (r.system) return finish(r, false)
-        r.system = true
-        if (failed || (r.locale.language == "en" && englishTtsUnavailable)) return tryPack(r)
-        val waitMs = if (ready) 1200L else 2200L
-        main.postDelayed(timeout, waitMs)
-        if (ready) return pronounce(r)
-        if (!initEngineIfNeeded()) tryPack(r)
     }
 
     private fun initialized(status: Int) {
         val tts = engine ?: return
         if (status != TextToSpeech.SUCCESS) {
             failed = true
-            _diagnostics.value = _diagnostics.value.copy(ttsReady = false, ttsFailed = true)
-            current?.takeIf { it.system }?.let(::tryPack)
+            _diagnostics.value = _diagnostics.value.copy(
+                ttsReady = false,
+                ttsFailed = true,
+                lastErrorCategory = "系统语音不可用，将使用联网缓存发音"
+            )
+            current?.takeIf { it.waitingInit }?.let { pending ->
+                pending.waitingInit = false
+                main.removeCallbacks(timeout)
+                routeWithKnownSystemState(pending)
+            }
             return
         }
         ready = true
         tts.setAudioAttributes(attributes)
         val installedVoices = runCatching { tts.voices.orEmpty() }.getOrDefault(emptyList())
-        val usOk = selectMatchingVoice(installedVoices, Locale.US) != null ||
+        usAvailable = selectMatchingVoice(installedVoices, Locale.US) != null ||
             runCatching { tts.isLanguageAvailable(Locale.US) >= TextToSpeech.LANG_COUNTRY_AVAILABLE }.getOrDefault(false)
-        val ukOk = selectMatchingVoice(installedVoices, Locale.UK) != null ||
+        ukAvailable = selectMatchingVoice(installedVoices, Locale.UK) != null ||
             runCatching { tts.isLanguageAvailable(Locale.UK) >= TextToSpeech.LANG_COUNTRY_AVAILABLE }.getOrDefault(false)
-        val genericEnOk = usOk || ukOk ||
+        genericEnAvailable = usAvailable || ukAvailable ||
             runCatching { tts.isLanguageAvailable(Locale.ENGLISH) >= TextToSpeech.LANG_AVAILABLE }.getOrDefault(false)
-        val zhOk = runCatching {
+        zhAvailable = runCatching {
             tts.isLanguageAvailable(Locale.CHINA) >= TextToSpeech.LANG_AVAILABLE ||
                 tts.isLanguageAvailable(Locale.CHINESE) >= TextToSpeech.LANG_AVAILABLE
         }.getOrDefault(false)
-        englishTtsUnavailable = !genericEnOk
         val installedEngines = runCatching {
             tts.engines.orEmpty().map { TtsEngineInfo(it.name.orEmpty(), it.label.orEmpty().ifBlank { it.name.orEmpty() }) }
                 .filter { it.packageName.isNotBlank() }
                 .distinctBy { it.packageName }
         }.getOrDefault(emptyList())
         val statusTip = when {
-            !genericEnOk -> "系统引擎暂不支持英语（单词走联网真人，长句自动走内置美音）"
-            usOk && !ukOk -> "系统语音仅含美音（无独立英音包；单词可用联网真人英音）"
-            !usOk && !ukOk && genericEnOk -> "系统仅含通用英语包（未区分英美；单词可用联网真人）"
+            !genericEnAvailable -> "系统暂无英语语音，将自动使用联网缓存发音"
+            usAvailable && !ukAvailable -> "美音优先走系统语音；系统无独立英音，英音将走联网缓存"
+            !usAvailable && ukAvailable -> "英音优先走系统语音；系统无独立美音，美音将走联网缓存"
+            !usAvailable && !ukAvailable -> "系统仅含通用英语（未分英美），将按口音优先走联网缓存"
             else -> ""
         }
         _diagnostics.value = _diagnostics.value.copy(
             ttsReady = true,
             ttsFailed = false,
-            usAvailable = usOk,
-            ukAvailable = ukOk,
-            genericEnAvailable = genericEnOk,
-            zhAvailable = zhOk,
+            usAvailable = usAvailable,
+            ukAvailable = ukAvailable,
+            genericEnAvailable = genericEnAvailable,
+            zhAvailable = zhAvailable,
             availableEngines = installedEngines,
             lastErrorCategory = statusTip
         )
@@ -604,204 +994,69 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
             }
             override fun onDone(id: String?) {
                 main.post {
-                    current?.takeIf { it.id == id && it.system }?.let { finish(it, true) }
+                    current?.takeIf { it.id == id && it.activeSystem }?.let { finish(it, true) }
                 }
             }
             @Deprecated("Required by TTS")
             override fun onError(id: String?) {
                 main.post {
-                    current?.takeIf { it.id == id && it.system }?.let(::tryPack)
+                    current?.takeIf { it.id == id && it.activeSystem }?.let(::onSystemSpeakFailed)
                 }
             }
             override fun onError(utteranceId: String?, errorCode: Int) {
                 main.post {
-                    current?.takeIf { it.id == utteranceId && it.system }?.let(::tryPack)
+                    current?.takeIf { it.id == utteranceId && it.activeSystem }?.let(::onSystemSpeakFailed)
                 }
             }
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
                 main.post {
                     if (!interrupted) {
-                        current?.takeIf { it.id == utteranceId && it.system }?.let { finish(it, false) }
+                        current?.takeIf { it.id == utteranceId && it.activeSystem }?.let { finish(it, false) }
                     }
                 }
             }
         })
-        current?.takeIf { it.system }?.let(::pronounce)
-    }
-
-    private fun pronounce(r: Request) {
-        val tts = engine ?: return
-        var resolvedLabel = "系统语音"
-        var hadAnyLocale = false
-        val accepted = runCatching {
-            val voices = runCatching { tts.voices.orEmpty() }.getOrDefault(emptyList())
-            val exactVoice = selectMatchingVoice(voices, r.locale)
-            val bound = when {
-                exactVoice != null -> {
-                    tts.setLanguage(exactVoice.locale)
-                    tts.setVoice(exactVoice) == TextToSpeech.SUCCESS
-                }
-                r.locale.country.isNotEmpty() &&
-                    tts.isLanguageAvailable(r.locale) >= TextToSpeech.LANG_COUNTRY_AVAILABLE -> {
-                    tts.setLanguage(r.locale) >= TextToSpeech.LANG_COUNTRY_AVAILABLE
-                }
-                else -> false
-            }
-            if (bound) {
-                hadAnyLocale = true
-                resolvedLabel = when (r.locale.country.uppercase(Locale.ROOT)) {
-                    "GB" -> "系统英音"
-                    "US" -> "系统美音"
-                    "CN" -> "系统中文"
-                    else -> "系统语音"
-                }
-            } else {
-                val fallbackChoices = voiceChoices(r.locale).filter { it != r.locale } + listOf(r.locale)
-                val fallback = fallbackChoices.firstOrNull { candidate ->
-                    val v = selectMatchingVoice(voices, candidate)
-                    if (v != null) {
-                        tts.setLanguage(v.locale)
-                        tts.setVoice(v) == TextToSpeech.SUCCESS
-                    } else {
-                        tts.setLanguage(candidate) >= TextToSpeech.LANG_AVAILABLE
-                    }
-                } ?: return@runCatching false
-                hadAnyLocale = true
-                resolvedLabel = when {
-                    r.locale.country.equals("GB", true) && fallback.country.equals("US", true) ->
-                        "系统美音（本机缺英音包）"
-                    r.locale.country.equals("US", true) && fallback.country.equals("GB", true) ->
-                        "系统英音（本机缺美音包）"
-                    r.locale.language == "en" -> "系统通用英语（未分英美）"
-                    r.locale.language == "zh" -> "系统中文"
-                    else -> "系统语音"
-                }
-            }
-            tts.setSpeechRate(r.rate.coerceIn(0.5f, 2.0f)) != TextToSpeech.ERROR &&
-                tts.speak(r.text, TextToSpeech.QUEUE_FLUSH, null, r.id) == TextToSpeech.SUCCESS
-        }.getOrDefault(false)
-        if (!accepted) {
-            if (r.locale.language == "en" && !hadAnyLocale) englishTtsUnavailable = true
-            tryPack(r)
-        } else {
-            _diagnostics.value = _diagnostics.value.copy(lastSource = resolvedLabel)
-        }
-    }
-
-    private fun tryPack(r: Request) {
-        main.removeCallbacks(timeout)
-        if (r.packed || r.locale.language != "en") return finish(r, false)
-        r.packed = true
-        if (r.system) {
-            if (ready) runCatching { engine?.stop() }
-            // Ignore asynchronous callbacks from the previous utterance.
-            current = r.copy(id = (++sequence).toString(), system = false)
-        }
-        val active = current ?: return
-        val attempted = r.system
-        scope.launch {
-            val clip = withContext(Dispatchers.IO) {
-                runCatching { OfflineVoices.find(app, active.text) }.getOrNull()
-            }
-            if (OfflineVoices.isLoaded() && !_diagnostics.value.offlineLoaded) {
-                _diagnostics.value = _diagnostics.value.copy(
-                    offlineLoaded = true,
-                    offlineCount = OfflineVoices.count()
-                )
-            }
-            if (current !== active) return@launch
-            if (clip == null) {
-                if (!attempted && !failed && !englishTtsUnavailable) {
-                    system(active)
-                } else {
-                    _diagnostics.value = _diagnostics.value.copy(lastErrorCategory = "离线词库未收录该句，且系统无可用英语语音")
-                    finish(active, false)
-                }
-                return@launch
-            }
-            val preparedPlayer = withContext(Dispatchers.IO) {
-                runCatching {
-                    val p = MediaPlayer()
-                    p.setAudioAttributes(attributes)
-                    app.assets.openFd("voice.pack").use { fd ->
-                        p.setDataSource(fd.fileDescriptor, fd.startOffset + clip.offset, clip.length)
-                    }
-                    p
-                }.getOrNull()
-            }
-            if (current !== active) {
-                releasePlayerAsync(preparedPlayer)
-                return@launch
-            }
-            if (preparedPlayer == null) {
-                _diagnostics.value = _diagnostics.value.copy(lastErrorCategory = "离线媒体播放器初始化失败")
-                if (!attempted && !failed && !englishTtsUnavailable) system(active) else finish(active, false)
-                return@launch
-            }
-            try {
-                val old = player
-                player = preparedPlayer
-                releasePlayerAsync(old)
-                preparedPlayer.setOnErrorListener { mp, _, _ ->
-                    if (player !== mp) releasePlayerAsync(mp)
-                    _diagnostics.value = _diagnostics.value.copy(lastErrorCategory = "离线音频媒体播放失败")
-                    finish(active, false)
-                    true
-                }
-                preparedPlayer.setOnCompletionListener { finish(active, true) }
-                preparedPlayer.setOnPreparedListener { mp ->
-                    if (current !== active) {
-                        if (player === mp) player = null
-                        releasePlayerAsync(mp)
-                        return@setOnPreparedListener
-                    }
-                    runCatching {
-                        if (active.rate != 1f) {
-                            mp.playbackParams = mp.playbackParams.setSpeed(active.rate.coerceIn(0.5f, 2.0f))
-                        }
-                        _diagnostics.value = _diagnostics.value.copy(lastSource = "内置离线美音", lastErrorCategory = "")
-                        mp.start()
-                    }.onFailure {
-                        _diagnostics.value = _diagnostics.value.copy(lastErrorCategory = "离线音频启动播放失败")
-                        finish(active, false)
-                    }
-                }
-                preparedPlayer.prepareAsync()
-            } catch (_: Exception) {
-                _diagnostics.value = _diagnostics.value.copy(lastErrorCategory = "离线音频媒体播放异常")
-                finish(active, false)
-            }
+        current?.takeIf { it.waitingInit }?.let { pending ->
+            pending.waitingInit = false
+            main.removeCallbacks(timeout)
+            routeWithKnownSystemState(pending)
         }
     }
 
     private fun finish(r: Request, success: Boolean) {
         if (current !== r) return
         current = null
+        onlineJob?.cancel()
+        onlineJob = null
         main.removeCallbacks(timeout)
         val old = player
         player = null
         releasePlayerAsync(old)
         abandonTransientFocus()
         if (!success && !quiet) {
-            Toast.makeText(app, "这段内容没有可用读音，可在设置中检查或切换内置美音", Toast.LENGTH_SHORT).show()
+            Toast.makeText(app, "这段内容没有可用读音，可在设置中检查系统语音或切换发音源", Toast.LENGTH_SHORT).show()
         }
         r.done(success)
     }
 
     override fun stop() {
+        onlineJob?.cancel()
+        onlineJob = null
         val r = current ?: return
         current = null
         main.removeCallbacks(timeout)
         val old = player
         player = null
         releasePlayerAsync(old)
-        if (ready && r.system) runCatching { engine?.stop() }
+        if (ready && r.activeSystem) runCatching { engine?.stop() }
         abandonTransientFocus()
         r.done(false)
     }
 
     fun release() {
         stop()
+        prefetchJob?.cancel()
+        prefetchJob = null
         generation++
         scope.cancel()
         runCatching { engine?.shutdown() }
@@ -812,6 +1067,6 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
     }
 
     companion object {
-        private const val KEY_ONLINE_PRONUNCIATION = "online_pronunciation"
+        const val KEY_ONLINE_PRONUNCIATION = "online_pronunciation"
     }
 }

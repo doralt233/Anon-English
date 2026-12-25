@@ -132,7 +132,7 @@ fun AdaptivePlanScreen(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFFF6F6FA),
+                    color = CardSubtle,
                     border = BorderStroke(1.dp, Line),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -184,12 +184,12 @@ fun AdaptivePlanScreen(
             if (applied) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFFE7F7EF),
+                    color = SuccessBg,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         "已应用新的每日目标：${recommendation.recommendedGoal} 词/天（若今日已学部分单词，本轮待重练不受影响）。",
-                        color = Color(0xFF1F7A54),
+                        color = SuccessInk,
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
                         modifier = Modifier.padding(10.dp)

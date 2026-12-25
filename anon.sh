@@ -39,7 +39,6 @@ if [[ -n ${ANON_MIRROR:-} ]]; then
 fi
 
 cd "$project"
-[[ $(stat -c %s app/src/main/assets/voice.pack) -gt 1024 ]] || { echo '请先在源码目录运行 git lfs pull'; exit 1; }
 args=(--console=plain)
 if [[ $mode == release ]]; then
   args+=(--no-daemon -Pkotlin.compiler.execution.strategy=in-process)
@@ -50,7 +49,6 @@ if [[ -n ${ANON_INIT:-} ]]; then args+=(-I "$ANON_INIT"); fi
 if [[ ${ANON_OFFLINE:-0} == 1 && ${ANON_ONLINE:-0} != 1 ]]; then args+=(--offline); fi
 if [[ $mode == daily && $# -lt 2 ]]; then args+=(--configuration-cache); fi
 if [[ $mode == release ]]; then
-  git -C "$root" lfs fsck
   [[ ! -f writing.properties ]] || { echo '请将本地 writing.properties 移出正式构建，避免嵌入个人密钥'; exit 1; }
 fi
 # Do not pass the mirror lock to a long-lived build daemon.
@@ -72,8 +70,8 @@ if [[ $mode == release ]]; then
 import sys, zipfile
 from pathlib import Path
 with zipfile.ZipFile(sys.argv[1]) as z:
-    if z.testzip() or z.getinfo("assets/voice.pack").compress_type != zipfile.ZIP_STORED:
-        sys.exit("APK 或语音包压缩格式异常")
+    if z.testzip():
+        sys.exit("APK 压缩格式异常")
     for file in Path("app/src/main/assets").rglob("*"):
         if file.is_file() and z.read(file.relative_to("app/src/main").as_posix()) != file.read_bytes():
             sys.exit(f"资源不一致 {file}")

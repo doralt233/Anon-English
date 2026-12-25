@@ -6,8 +6,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.anonenglish.app.model.ThemeMode
 import com.anonenglish.app.ui.EnglishSpeech
 import com.anonenglish.app.ui.StudyApp
 import com.anonenglish.app.ui.theme.AppTheme
@@ -28,10 +31,27 @@ class MainActivity : ComponentActivity() {
                 StudyViewModel((application as AnonApplication).repository)
             }
             val library: LibraryViewModel = viewModel { LibraryViewModel(application) }
+            val style = vm.style.collectAsStateWithLifecycle().value
+            val themeMode = vm.themeMode.collectAsStateWithLifecycle().value
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = when (themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            DisposableEffect(darkTheme) {
+                val barStyle = if (darkTheme) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                onDispose {}
+            }
             androidx.compose.runtime.CompositionLocalProvider(
                 com.anonenglish.app.ui.LocalLibrary provides library
             ) {
-                AppTheme(vm.style.collectAsStateWithLifecycle().value, library.style.collectAsStateWithLifecycle().value) {
+                AppTheme(style, library.style.collectAsStateWithLifecycle().value, themeMode) {
                     StudyApp(vm, speech)
                 }
             }

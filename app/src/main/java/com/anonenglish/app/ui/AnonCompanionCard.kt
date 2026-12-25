@@ -105,15 +105,10 @@ fun AnonCompanionCard(
         Text(summary.headline, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.height(4.dp))
         Text(summary.body, color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
-        Spacer(Modifier.height(8.dp))
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = SoftAccent.copy(alpha = 0.35f),
-            border = BorderStroke(1.dp, Line),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Spacer(Modifier.height(10.dp))
+        SubCard(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) {
             Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
