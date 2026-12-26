@@ -183,7 +183,7 @@ fun DrillScreen(
                 Text("答对 ${state.correct} 题", color = AccentColor, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
             Progress(progress)
-            key(state.index, state.mode, state.group, state.retry) {
+            key(state.index, state.mode, state.group, state.retry, question.word.id) {
                 val scroll = rememberScrollState()
                 val answered = state.response != null
                 val check = {
@@ -403,7 +403,7 @@ private fun ColumnScope.Summary(
             }
         }
         if (s.missed.isNotEmpty()) MainAction("错题重练") { vm.retry(s) }
-        if (vm.groupCount > 0) {
+        if (vm.groupCount > 0 && !s.randomBatch) {
             OutlinedButton(onClick = withFeedback { vm.nextGroup(s) }, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
                 Text(if (s.group + 1 < vm.groupCount) "练下一组" else "从第一组开始")
             }

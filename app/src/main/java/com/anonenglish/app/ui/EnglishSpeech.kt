@@ -318,6 +318,7 @@ data class VoiceDiagnostics(
     val selectedEngine: String = "",
     val availableEngines: List<TtsEngineInfo> = emptyList(),
     val lastErrorCategory: String = "",
+    val cacheClearedEpoch: Int = 0,
     val selectedSourceId: String = "youdao",
     val selectedSourceName: String = "有道词典语音",
     val autoFallbackSources: Boolean = true,
@@ -363,6 +364,7 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
     private var current: Request? = null
     private var onlineJob: Job? = null
     private var prefetchJob: Job? = null
+    private var prepareJob: Job? = null
     private var ready = false
     private var failed = false
     private var usAvailable = false
@@ -493,6 +495,8 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
         progress: (Int) -> Unit
     ): WordAudioResult {
         prefetchJob?.cancel()
+        val job = currentCoroutineContext().job
+        prepareJob = job
         return try {
             withContext(Dispatchers.IO) {
                 onlineCache.prepareWords(words, target, source,
@@ -504,12 +508,17 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
                 )
             }
         } finally {
+            if (prepareJob === job) prepareJob = null
             refreshCacheMetrics()
         }
     }
 
     fun clearOnlineCache() {
         prefetchJob?.cancel()
+        prepareJob?.cancel()
+        prepareJob = null
+        val nextEpoch = _diagnostics.value.cacheClearedEpoch + 1
+        _diagnostics.value = _diagnostics.value.copy(cacheClearedEpoch = nextEpoch)
         scope.launch(Dispatchers.IO) {
             onlineCache.clear()
             _diagnostics.value = _diagnostics.value.copy(onlineCacheCount = 0, onlineCacheBytes = 0L)
@@ -606,7 +615,7 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
 
     override suspend fun play(sentence: LessonLine, rate: Float): Boolean =
         suspendCancellableCoroutine { continuation ->
-            start(sentence.en, accent.locale, rate) { continuation.resume(it) }
+            start(sentence.en, accent.locale, rate) { if (continuation.isActive) continuation.resume(it) }
             val id = current?.id
             continuation.invokeOnCancellation {
                 main.post { if (current?.id == id && id != null) stop() }
@@ -846,12 +855,25 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
 
     private suspend fun playLocalAudioFile(r: Request, file: File, sourceLabel: String): Boolean {
         val preparedPlayer = withContext(Dispatchers.IO) {
-            runCatching {
-                MediaPlayer().apply {
-                    setAudioAttributes(attributes)
-                    setDataSource(file.absolutePath)
+            var created: MediaPlayer? = null
+            try {
+                val mp = MediaPlayer().also { created = it }
+                mp.setAudioAttributes(attributes)
+                mp.setDataSource(file.absolutePath)
+                if (!currentCoroutineContext().isActive) {
+                    runCatching { mp.release() }
+                    created = null
+                    null
+                } else {
+                    mp
                 }
-            }.getOrNull()
+            } catch (ce: CancellationException) {
+                runCatching { created?.release() }
+                throw ce
+            } catch (_: Exception) {
+                runCatching { created?.release() }
+                null
+            }
         }
         if (current !== r) {
             releasePlayerAsync(preparedPlayer)

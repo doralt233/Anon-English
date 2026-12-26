@@ -634,6 +634,20 @@ class StudyDatabaseTest {
             repo.resetRandomPool(RandomPoolKind.SENTENCES)
             val (_, sSumReset) = repo.dailySentence(today)
             assertEquals(2, sSumReset.cycle)
+
+            // Deleting a saved reading attempt must revoke its completed state in the random pool.
+            val repoWithAssets = RoomStudyRepository(this, prefs, assets = context.assets)
+            val realPaper = repoWithAssets.examPapers(CET4).first()
+            val firstPassage = realPaper.careful.first()
+            val firstQ = firstPassage.questions.first()
+            val realAttempt = com.anonenglish.app.ui.buildSkillReadingAttempt(
+                realPaper, firstPassage, mapOf(firstQ.no to firstQ.answer)
+            )!!
+            val savedId = repoWithAssets.saveExamAttempt(realAttempt)
+            assertTrue(savedId > 0L)
+            assertTrue(realPaper.readingKey(0) in repoWithAssets.completedPoolIds(RandomPoolKind.READING_CET4))
+            repoWithAssets.deleteExamAttempt(savedId)
+            assertFalse(realPaper.readingKey(0) in repoWithAssets.completedPoolIds(RandomPoolKind.READING_CET4))
         }
     }
 }

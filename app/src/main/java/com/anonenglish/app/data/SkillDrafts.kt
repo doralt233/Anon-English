@@ -13,7 +13,10 @@ internal class SkillDrafts(private val prefs: SharedPreferences, level: String, 
     fun resumeIndex(keys: List<String>, fallback: Int): Int =
         keys.indexOf(prefs.getString(recent, null)).takeIf { it >= 0 } ?: fallback
 
-    fun hasDraft(key: String) = prefs.contains(prefix + "answers/" + key)
+    fun hasDraft(key: String): Boolean {
+        val raw = prefs.getString(prefix + "answers/" + key, null) ?: return false
+        return isValidEntry(prefix + "answers/" + key, raw)
+    }
 
     fun read(key: String, questions: List<ChoiceQuestion>): Map<Int, String> {
         val raw = prefs.getString(prefix + "answers/" + key, null) ?: return emptyMap()
@@ -38,17 +41,25 @@ internal class SkillDrafts(private val prefs: SharedPreferences, level: String, 
     }
 
     companion object {
-        private val validKeyRegex = Regex("^(CET4|CET6)/(reading|listening)/(recent|(?:answers|updated)/[A-Za-z0-9_#-]{1,64})$")
+        private val validReadingKeyRegex = Regex("^(CET4|CET6)/reading/(recent|(?:answers|updated)/[A-Za-z0-9_-]{1,60}#[0-9]{1,2})$")
+        private val validListeningKeyRegex = Regex("^(CET4|CET6)/listening/(recent|(?:answers|updated)/[A-Za-z0-9_-]{1,64})$")
+        private val validReadingRecentRegex = Regex("^[A-Za-z0-9_-]{1,60}#[0-9]{1,2}$")
+        private val validListeningRecentRegex = Regex("^[A-Za-z0-9_-]{1,64}$")
 
-        fun isValidDraftKey(key: String): Boolean = validKeyRegex.matches(key)
+        fun isValidDraftKey(key: String): Boolean =
+            validReadingKeyRegex.matches(key) || validListeningKeyRegex.matches(key)
 
         fun isValidEntry(key: String, value: String): Boolean {
             if (!isValidDraftKey(key) || value.length > 8192) return false
             if ("/updated/" in key) return (value.toLongOrNull() ?: -1) >= 0
-            if (key.endsWith("/recent")) return value.matches(Regex("[A-Za-z0-9_#-]{1,64}"))
+            if (key.endsWith("/recent")) {
+                return if ("/reading/" in key) validReadingRecentRegex.matches(value)
+                else validListeningRecentRegex.matches(value)
+            }
             val range = if ("/reading/" in key) 46..55 else 1..25
             return runCatching {
-                Json.decodeFromString<Map<Int, String>>(value).all { (no, option) ->
+                val parsed = Json.decodeFromString<Map<Int, String>>(value)
+                parsed.isNotEmpty() && parsed.all { (no, option) ->
                     no in range && option.length == 1 && option.first() in 'A'..'D'
                 }
             }.getOrDefault(false)

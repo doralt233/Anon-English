@@ -111,6 +111,8 @@ class ExamAudioPlayer(context: Context, private val practiceId: String? = null) 
     private var currentUrl: String? = null
     private var currentSourceUri: String? = null
     private var ticker: Job? = null
+    private var startSeq = 0
+    private var hasPreparedCurrent = false
 
     fun refreshCacheStatus(url: String) {
         scope.launch {
@@ -150,9 +152,19 @@ class ExamAudioPlayer(context: Context, private val practiceId: String? = null) 
             p.playWhenReady && p.playbackState == Player.STATE_BUFFERING -> AudioStatus.PREPARING
             else -> AudioStatus.PAUSED
         }
+        if (p.playerError == null && p.playbackState == Player.STATE_READY) {
+            hasPreparedCurrent = true
+        }
+        val keepSavedPosition = status == AudioStatus.ERROR ||
+            (p.playbackState == Player.STATE_IDLE && !hasPreparedCurrent)
+        val nextPosition = if (keepSavedPosition) _state.value.positionMs
+            else p.currentPosition.coerceAtLeast(0).toInt()
+        val nextDuration = if (p.duration != C.TIME_UNSET && p.duration > 0) p.duration.toInt()
+            else _state.value.durationMs
         _state.value = _state.value.copy(
-            status = status, durationMs = p.duration.coerceAtLeast(0).toInt(),
-            positionMs = p.currentPosition.coerceAtLeast(0).toInt(),
+            status = status,
+            durationMs = nextDuration,
+            positionMs = nextPosition,
             error = if (status == AudioStatus.ERROR) {
                 if (_state.value.isOfflineCached) "离线音频播放异常，可在设置中删除后重新下载。"
                 else "听力加载失败，请检查网络或前往「设置 → 真题听力离线缓存」下载后重试。仍可对照选项练习。"
@@ -194,32 +206,42 @@ class ExamAudioPlayer(context: Context, private val practiceId: String? = null) 
     }
 
     private fun start(url: String, target: Long?) {
-        runCatching {
-            val p = player ?: newPlayer().also { player = it }
-            val localFile = ListeningAudioCacheManager.cachedFile(app, url)
-            val resolvedUri = if (localFile != null) Uri.fromFile(localFile) else Uri.parse(url)
-            val uriString = resolvedUri.toString()
-            _state.value = _state.value.copy(isOfflineCached = localFile != null)
-            if (url != currentUrl || uriString != currentSourceUri) {
-                val startAt = if (currentUrl == null && practiceId != null || currentUrl == url)
-                    state.value.positionMs.toLong() else 0L
-                p.setMediaItem(MediaItem.fromUri(resolvedUri), target ?: startAt)
-                currentUrl = url
-                currentSourceUri = uriString
-            } else if (target != null || p.playbackState == Player.STATE_ENDED) {
-                p.seekTo(target ?: 0L)
+        val seq = ++startSeq
+        scope.launch {
+            val localFile = withContext(Dispatchers.IO) { ListeningAudioCacheManager.cachedFile(app, url) }
+            if (seq != startSeq) return@launch
+            runCatching {
+                val p = player ?: newPlayer().also { player = it }
+                val resolvedUri = if (localFile != null) Uri.fromFile(localFile) else Uri.parse(url)
+                val uriString = resolvedUri.toString()
+                _state.value = _state.value.copy(isOfflineCached = localFile != null)
+                if (url != currentUrl) {
+                    clearLoop()
+                }
+                if (url != currentUrl || uriString != currentSourceUri) {
+                    val startAt = if (currentUrl == null && practiceId != null || currentUrl == url)
+                        state.value.positionMs.toLong() else 0L
+                    hasPreparedCurrent = false
+                    p.setMediaItem(MediaItem.fromUri(resolvedUri), target ?: startAt)
+                    currentUrl = url
+                    currentSourceUri = uriString
+                } else if (target != null || p.playbackState == Player.STATE_ENDED) {
+                    if (target == null && p.playbackState == Player.STATE_ENDED) clearLoop()
+                    p.seekTo(target ?: 0L)
+                }
+                if (p.playbackState == Player.STATE_IDLE) p.prepare()
+                p.setPlaybackSpeed(state.value.rate)
+                p.play()
+                sync(p)
+            }.onFailure {
+                ticker?.cancel()
+                player?.release()
+                player = null
+                currentUrl = null
+                currentSourceUri = null
+                hasPreparedCurrent = false
+                _state.value = _state.value.copy(status = AudioStatus.ERROR, error = "无法初始化听力，请重试。")
             }
-            if (p.playbackState == Player.STATE_IDLE) p.prepare()
-            p.setPlaybackSpeed(state.value.rate)
-            p.play()
-            sync(p)
-        }.onFailure {
-            ticker?.cancel()
-            player?.release()
-            player = null
-            currentUrl = null
-            currentSourceUri = null
-            _state.value = _state.value.copy(status = AudioStatus.ERROR, error = "无法初始化听力，请重试。")
         }
     }
 
@@ -227,7 +249,7 @@ class ExamAudioPlayer(context: Context, private val practiceId: String? = null) 
         val next = state.value.seek(ms)
         _state.value = next
         player?.seekTo(next.positionMs.toLong())
-        savePosition()
+        savePosition(forceFromState = true)
     }
 
     fun markLoop() {
@@ -241,10 +263,15 @@ class ExamAudioPlayer(context: Context, private val practiceId: String? = null) 
         _state.value = state.value.clearLoop()
     }
 
-    private fun savePosition() {
+    private fun savePosition(forceFromState: Boolean = false) {
         val key = positionKey ?: return
+        val p = player
+        if (!forceFromState && (state.value.status == AudioStatus.ERROR || p?.playerError != null ||
+                (p != null && p.playbackState == Player.STATE_IDLE && !hasPreparedCurrent))) {
+            return
+        }
         val duration = state.value.durationMs
-        val ms = player?.currentPosition?.toInt() ?: state.value.positionMs
+        val ms = if (forceFromState || p == null) state.value.positionMs else p.currentPosition.toInt()
         val value = if (ms < 500 || duration > 0 && ms >= duration - 1500) 0 else ms
         if (lastSaved == value) return
         lastSaved = value

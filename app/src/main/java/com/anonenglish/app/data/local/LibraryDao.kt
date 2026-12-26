@@ -108,15 +108,25 @@ data class Archive(
         }
         aiNonSecretBackup?.let { ai ->
             require(ai.customProviders.size <= CUSTOM_PROVIDER_LIMIT)
+            require(ai.customProviders.distinctBy { it.id }.size == ai.customProviders.size)
+            require(ai.customProviders.all {
+                it.id.isNotBlank() && it.id.length <= 64 &&
+                    it.name.isNotBlank() && it.name.length <= 64 &&
+                    it.baseUrl.length <= 512
+            })
             require(ai.customModels.size <= MODEL_GROUP_LIMIT)
+            require(ai.customModels.values.all { it.size <= 100 })
+            require(ai.modelOverrides.size <= 500)
+            require(ai.hiddenModels.size <= 500)
             require((ai.customGradeInstruction?.length ?: 0) <= AI_PROMPT_LIMIT)
             require((ai.customExplainInstruction?.length ?: 0) <= AI_PROMPT_LIMIT)
             require((ai.coachNote?.length ?: 0) <= COACH_NOTE_LIMIT)
         }
+        val lenientJson = Json { ignoreUnknownKeys = true }
         fun checkPaper(id: String, mode: String, payload: String) {
             require(id.matches(Regex("cet[46]-[0-9]{6}-[123]")))
             ExamMode.valueOf(mode)
-            val data = Json.decodeFromString<ExamAnswersSnapshot>(payload)
+            val data = lenientJson.decodeFromString<ExamAnswersSnapshot>(payload)
             require(data.objective.all { it.key in 1..55 && it.value.length == 1 && it.value[0] in when (it.key) {
                 in 26..35 -> 'A'..'O'
                 in 36..45 -> 'A'..'Z'

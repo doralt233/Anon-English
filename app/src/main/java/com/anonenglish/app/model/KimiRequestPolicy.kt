@@ -24,7 +24,9 @@ internal fun kimiRequestPolicy(provider: String, id: String, mode: AiReasoningMo
     val enabled = !off && !(provider == "qwen" && !partner && hybridK2 && mode == AiReasoningMode.AUTO)
     val switch = ThinkingControl.Toggle(enabled, ThinkingControl.Toggle.Format.FLAG)
     val always = ThinkingControl.AlwaysOn
-    val thinking = when (provider) {
+    val thinking = if (family == "latest") {
+        ThinkingControl.Default
+    } else when (provider) {
         "kimi" -> when {
             k3 -> ThinkingControl.Effort(level)
             hybridK2 -> ThinkingControl.Toggle(enabled)
@@ -41,7 +43,6 @@ internal fun kimiRequestPolicy(provider: String, id: String, mode: AiReasoningMo
         "openrouter" -> when {
             k3 -> ThinkingControl.Effort(level, ThinkingControl.Effort.Format.ROUTER)
             hybridK2 -> ThinkingControl.Toggle(enabled, ThinkingControl.Toggle.Format.ROUTER)
-            family == "latest" -> ThinkingControl.Default
             else -> always
         }
         "siliconflow" -> if (hybridK2) switch else always
@@ -70,6 +71,6 @@ internal fun kimiRequestPolicy(provider: String, id: String, mode: AiReasoningMo
         fixedTopP = topP.takeUnless { unknown }, samplingNote = note, thinking = thinking,
         // Bailian supports the new shared reasoning + response budget only on its own deployments.
         tokenField = if (provider == "qwen" && !partner) "max_completion_tokens" else "max_tokens",
-        jsonObject = provider != "qwen" || k3 || partner
+        jsonObject = provider != "qwen" || k3 || partner || family == "latest"
     )
 }

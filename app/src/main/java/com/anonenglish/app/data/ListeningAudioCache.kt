@@ -7,6 +7,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -120,6 +124,9 @@ class ListeningAudioCacheManager(
     private val batchJobs = mutableMapOf<Level, Job>()
     private val stateLock = Any()
     private val trackMeta = linkedMapOf<String, ListeningTrackItem>()
+    private val downloadPermits = Semaphore(2)
+    private val decodeLock = Mutex()
+    @Volatile private var cleanedOrphans = false
 
     private val _overview = MutableStateFlow(ListeningCacheOverview())
     val overview: StateFlow<ListeningCacheOverview> = _overview.asStateFlow()
@@ -135,6 +142,10 @@ class ListeningAudioCacheManager(
     fun isCached(url: String): Boolean = cachedFile(url) != null
 
     fun ensureCatalogLoaded(cet4Papers: List<ExamPaper>, cet6Papers: List<ExamPaper>) {
+        if (!cleanedOrphans) {
+            cleanedOrphans = true
+            cleanupOrphanParts()
+        }
         synchronized(stateLock) {
             val allPapers = cet4Papers + cet6Papers
             val grouped = linkedMapOf<String, MutableList<ExamPaper>>()
@@ -156,7 +167,7 @@ class ListeningAudioCacheManager(
                 }
                 val diskFile = cachedFile(url)
                 val status = when {
-                    activeJobs.containsKey(url) && existing?.status == TrackCacheStatus.DOWNLOADING -> TrackCacheStatus.DOWNLOADING
+                    activeJobs.containsKey(url) -> TrackCacheStatus.DOWNLOADING
                     diskFile != null -> TrackCacheStatus.DOWNLOADED
                     existing?.status == TrackCacheStatus.FAILED -> TrackCacheStatus.FAILED
                     else -> TrackCacheStatus.NOT_DOWNLOADED
@@ -214,7 +225,12 @@ class ListeningAudioCacheManager(
     private fun startLocked(url: String, level: Level?, wifiOnly: Boolean): Job? {
         if (url.isBlank() || cachedFile(url) != null) return null
         activeJobs[url]?.let { return it.job }
-        val request = Request.Builder().url(url).header("User-Agent", "AnonEnglish Android").build()
+        val request = runCatching {
+            Request.Builder().url(url).header("User-Agent", "AnonEnglish Android").build()
+        }.getOrElse {
+            failedLocked(url, "音频地址格式无效")
+            return null
+        }
         val owner = Transfer(client.newCall(request), level, wifiOnly)
         owner.job = scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -262,6 +278,7 @@ class ListeningAudioCacheManager(
                             startLocked(url, level, wifiOnly)
                         }
                         transfer?.join()
+                        if (wifiOnly && !app.onWifi()) break
                     }
                 } finally {
                     synchronized(stateLock) {
@@ -313,23 +330,37 @@ class ListeningAudioCacheManager(
         batchJobs.values.forEach { it.cancel() }
         batchJobs.clear()
         (activeJobs.keys + trackMeta.keys).forEach { resetLocked(it, true) }
-        cacheRoot.listFiles()?.filter { it.isFile && it.name.startsWith("cet_") }?.forEach { it.delete() }
+        cacheRoot.listFiles()?.filter { it.isFile && (it.name.startsWith("cet_") || it.extension == "part") }
+            ?.forEach { it.delete() }
         publishLocked()
     }
 
-    private suspend fun performDownload(url: String, owner: Transfer) {
+    private fun cleanupOrphanParts() {
+        val hasActive = synchronized(stateLock) { activeJobs.isNotEmpty() }
+        if (hasActive) return
+        cacheRoot.listFiles()?.filter { it.isFile && it.extension == "part" }?.forEach { runCatching { it.delete() } }
+    }
+
+    private suspend fun performDownload(url: String, owner: Transfer) = downloadPermits.withPermit {
         val target = fileFor(url)
         var part: File? = null
         fun fail(message: String) = synchronized(stateLock) {
             if (activeJobs[url] === owner) failedLocked(url, message)
         }
         try {
+            if (owner.wifiOnly && !app.onWifi()) return@withPermit fail("Wi-Fi 已断开，下载已停止")
             owner.call.execute().use { response ->
-                if (response.code != 200) return fail("服务器返回 ${response.code}，请稍后重试")
-                val body = response.body ?: return fail("音频内容为空")
+                if (response.code != 200) return@withPermit fail("服务器返回 ${response.code}，请稍后重试")
+                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                if (contentType.startsWith("text/") || contentType.contains("application/json") ||
+                    contentType.contains("text/html")) {
+                    return@withPermit fail("服务器返回了非音频内容，请稍后重试")
+                }
+                val body = response.body ?: return@withPermit fail("音频内容为空")
                 val total = body.contentLength()
+                if (total > MAX_AUDIO_BYTES) return@withPermit fail("音频体积异常，已取消下载")
                 cacheRoot.mkdirs()
-                if (total > 0 && cacheRoot.usableSpace < total) return fail("可用空间不足")
+                if (total > 0 && cacheRoot.usableSpace < total) return@withPermit fail("可用空间不足")
                 val temp = File.createTempFile(target.name, ".part", cacheRoot)
                 part = temp
                 var downloaded = 0L
@@ -342,14 +373,15 @@ class ListeningAudioCacheManager(
                             context.ensureActive()
                             val n = input.read(buffer)
                             if (n < 0) break
-                            out.write(buffer, 0, n)
                             downloaded += n
+                            if (downloaded > MAX_AUDIO_BYTES) return@withPermit fail("音频体积超出上限，已取消下载")
+                            out.write(buffer, 0, n)
                             val now = android.os.SystemClock.elapsedRealtime()
                             if (now - lastEmit >= 250L) {
                                 lastEmit = now
-                                if (owner.wifiOnly && !app.onWifi()) return fail("Wi-Fi 已断开，下载已停止")
+                                if (owner.wifiOnly && !app.onWifi()) return@withPermit fail("Wi-Fi 已断开，下载已停止")
                                 synchronized(stateLock) {
-                                    if (activeJobs[url] !== owner) return
+                                    if (activeJobs[url] !== owner) return@withPermit
                                     trackMeta[url]?.let { trackMeta[url] = it.copy(downloadedBytes = downloaded, totalBytes = total) }
                                     publishLocked()
                                 }
@@ -357,15 +389,16 @@ class ListeningAudioCacheManager(
                         }
                     }
                 }
-                if ((total >= 0 && downloaded != total) || !validFile(temp)) return fail("音频不完整或格式异常，请重新下载")
+                if ((total >= 0 && downloaded != total) || !validFile(temp)) return@withPermit fail("音频不完整或格式异常，请重新下载")
                 context.ensureActive()
-                if (!canDecode(temp)) return fail("手机无法解码这段录音，请重试或使用在线播放")
+                val decodable = decodeLock.withLock { canDecode(temp) }
+                if (!decodable) return@withPermit fail("手机无法解码这段录音，请重试或使用在线播放")
                 context.ensureActive()
-                if (owner.wifiOnly && !app.onWifi()) return fail("Wi-Fi 已断开，下载已停止")
+                if (owner.wifiOnly && !app.onWifi()) return@withPermit fail("Wi-Fi 已断开，下载已停止")
                 synchronized(stateLock) {
-                    if (activeJobs[url] !== owner || !owner.job.isActive) return
+                    if (activeJobs[url] !== owner || !owner.job.isActive) return@withPermit
                     // Same directory, so a reader only ever sees a complete file.
-                    if (!temp.renameTo(target)) return fail("无法保存音频，请检查可用空间")
+                    if (!temp.renameTo(target)) return@withPermit fail("无法保存音频，请检查可用空间")
                     trackMeta[url]?.let {
                         trackMeta[url] = it.copy(status = TrackCacheStatus.DOWNLOADED,
                             downloadedBytes = downloaded, totalBytes = downloaded, fileSizeBytes = downloaded,
@@ -407,11 +440,13 @@ class ListeningAudioCacheManager(
 
     companion object {
         internal const val MIN_AUDIO_BYTES = 16_384L
+        internal const val MAX_AUDIO_BYTES = 100L * 1024 * 1024
 
         private val defaultClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
+                .followSslRedirects(false)
                 .followRedirects(true)
                 .build()
         }

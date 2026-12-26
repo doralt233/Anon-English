@@ -93,13 +93,21 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
         }
     }
     var requestedSkill by rememberSaveable { mutableStateOf<String?>(null) }
-    var skillVisit by rememberSaveable { mutableIntStateOf(0) }
+    var requestedSkillLevel by rememberSaveable { mutableStateOf<String?>(null) }
+    var requestedSkillToken by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(state.level) {
+        if (requestedSkillLevel != null && requestedSkillLevel != state.level.name) {
+            requestedSkill = null
+            requestedSkillLevel = null
+        }
+    }
     fun openPractice(path: String) {
         if (path.startsWith("exam_session/")) {
             navigator.navigate(path) { launchSingleTop = true }
         } else {
             requestedSkill = path
-            skillVisit++
+            requestedSkillLevel = state.level.name
+            requestedSkillToken++
             go(Tab.Skills)
         }
     }
@@ -109,10 +117,13 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
             confirmButton = { TextButton(onClick = { library.notice.value = null }) { Text("知道了") } })
     }
     val aiNotices = remember { SnackbarHostState() }
+    val latestActive by rememberUpdatedState(active)
     LaunchedEffect(owner, aiConfig) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             ChatWritingApi.adjustmentNotices.distinctUntilChanged().collectLatest { message ->
-                aiNotices.showSnackbar(message, duration = SnackbarDuration.Short)
+                if (latestActive != "ai_settings") {
+                    aiNotices.showSnackbar(message, duration = SnackbarDuration.Short)
+                }
             }
         }
     }
@@ -342,10 +353,14 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                         DrillScreen(state, accent, speech, busy, vm::drillMiss) { navigator.popBackStack() }
                     }
                     composable(Tab.Skills.name) {
-                        key(skillVisit, state.level) {
+                        val activeRequestedSkill = requestedSkill.takeIf { requestedSkillLevel == state.level.name }
                         SkillsScreen(
-                            requestedSkill = requestedSkill,
-                            handled = { requestedSkill = null },
+                            requestedSkill = activeRequestedSkill,
+                            requestedToken = requestedSkillToken,
+                            handled = {
+                                requestedSkill = null
+                                requestedSkillLevel = null
+                            },
                             aiConfig = aiConfig,
                             openAiSettings = { navigator.navigate("ai_settings") { launchSingleTop = true } },
                             state = state,
@@ -368,7 +383,6 @@ fun StudyApp(vm: StudyViewModel, speech: EnglishSpeech) {
                             onSaveSkillAttempt = vm::saveSkillAttempt,
                             openReview = { navigator.navigate("review") { launchSingleTop = true } }
                         )
-                    }
                     }
                     composable("writing") {
                         WritingScreen(

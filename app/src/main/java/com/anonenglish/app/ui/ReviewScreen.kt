@@ -386,7 +386,7 @@ private fun RetryItem(
 private fun SimilarCard(q: ReviewItem, ai: AiConfig, speech: EnglishSpeech) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
     var exercise by remember { mutableStateOf<SimilarExercise?>(null) }
     var chosen by remember { mutableStateOf("") }
     Panel {
@@ -395,23 +395,24 @@ private fun SimilarCard(q: ReviewItem, ai: AiConfig, speech: EnglishSpeech) {
             Text("将题型、题干、选项、已允许的阅读材料和正确答案发给 ${ai.model}，生成一道同类练习。不会发送你的答案。生成内容仅供练习。", color = Muted, fontSize = 13.sp)
             OutlinedButton(enabled = !busy, onClick = withFeedback {
                 busy = true
-                error = false
+                errorMsg = null
                 scope.launch {
                     try {
                         exercise = withContext(Dispatchers.IO) {
                             val source = buildObjectiveExplainContext(q.paper, q.no, null,
                                 ai.copy(includeExplainUserAnswer = false, includeExplainHint = false)).orEmpty()
-                            val prompt = """根据材料为英语初学者原创一道同考点的${q.category}单选题，不要复用原题。四个英文选项只有一个正确，不加字母前缀。用英文给出独立完整题干与必要阅读材料。听力题把供朗读的短文单独放在 listeningText，其他题此字段留空。只输出 JSON，形式为 {"question":"...","options":["...","...","...","..."],"answer":"A","explanation":"中文解析","listeningText":""}。"""
-                            val raw = ChatWritingApi.from(ai).explainQuestion(source, prompt)
+                            val prompt = """根据材料为四六级学习者原创一道同考点的${q.category}单选题，不要复用原题。四个英文选项只有一个正确，不加字母前缀，正确答案字母在 A/B/C/D 中自然分布不要总放在 A。用英文给出独立完整题干与必要阅读材料。听力题把供朗读的短文单独放在 listeningText，其他题此字段留空。只输出一个合法 JSON 对象，禁止 Markdown 代码块，格式为 {"question":"...","options":["...","...","...","..."],"answer":"B","explanation":"中文解析","listeningText":""}。"""
+                            val raw = ChatWritingApi.from(ai).generateJson(source, prompt)
                             Json.decodeFromString<SimilarExercise>(extractJsonObject(raw)).also { it.validate(q.no <= 25) }
                         }
                         chosen = ""
                     } catch (cancel: CancellationException) { throw cancel }
-                    catch (_: Exception) { error = true }
+                    catch (e: com.anonenglish.app.data.remote.WritingFailure) { errorMsg = e.messageForUser }
+                    catch (_: Exception) { errorMsg = "生成失败，请重试或检查模型配置。" }
                     finally { busy = false }
                 }
             }) { Text(if (busy) "正在出题…" else "AI 出一道同类题") }
-            if (error) Text("生成失败，请重试或检查模型配置。")
+            errorMsg?.let { Text(it, color = DangerInk, fontSize = 13.sp) }
         } else Text("开启「我的 → 设置 → AI 服务与学习助手」后，可根据本题生成一道新练习。", color = Muted)
         exercise?.let { e ->
             if (e.listeningText.isNotBlank()) SpeakButton("听练习材料") { speech.speak(e.listeningText) }

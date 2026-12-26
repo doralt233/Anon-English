@@ -505,4 +505,79 @@ class AiRequestTest {
         assertEquals("false", messages.last().string("enable_thinking"))
         assertEquals(0.6, host.copy(model = "kimi-k2.6").requestPlan().policy.fixedTemperature!!, 0.0)
     }
+
+    @Test fun regionalOfficialOriginRestoresKeyAndCustomOpenRouterPreservesRouterMetadata() = runBlocking {
+        val kimiPreset = aiProviderPresets.single { it.id == "kimi" }
+        val openAiPreset = aiProviderPresets.single { it.id == "openai" }
+        val intlKimi = AiConfig(
+            enabled = true,
+            baseUrl = "https://api.moonshot.ai/v1/",
+            apiKey = "sk-intl-kimi",
+            model = "kimi-k3.1-pro",
+            saveProviderKeysLocally = true
+        ).withCurrentProviderSaved()
+        assertTrue(intlKimi.hasValidSavedProfileFor(kimiPreset))
+        val backToKimi = intlKimi.switchToProvider(openAiPreset).switchToProvider(kimiPreset)
+        assertEquals("https://api.moonshot.ai/v1/", backToKimi.baseUrl)
+        assertEquals("sk-intl-kimi", backToKimi.apiKey)
+
+        val customRouter = AiConfig(enabled = true)
+            .addCustomProvider("Team OR", "https://openrouter.ai/api/v1/", "openai/gpt-4o-mini")
+            .let { cfg ->
+                val pid = cfg.customProviders.single().id
+                cfg.withModelOverride(pid, "anthropic/claude-sonnet-5.5", ModelParamOverride(gradeMaxTokens = 12000))
+                    .copy(
+                        openRouterModels = mapOf(
+                            "anthropic/claude-sonnet-5.5" to RouterModelInfo(maxOutputTokens = 16384),
+                            "unrelated/unused-model" to RouterModelInfo(maxOutputTokens = 2048)
+                        )
+                    )
+            }
+        val persisted = customRouter.routerModelsToSave()
+        assertTrue("anthropic/claude-sonnet-5.5" in persisted)
+        assertFalse("unrelated/unused-model" in persisted)
+
+        // Route policy edge cases: kimi-latest, deepseek-v4.1-flash, OpenRouter GPT-6 snapshot, ~prefix.
+        assertEquals(
+            ThinkingControl.Default,
+            aiRequestPolicy("https://api.moonshot.cn/v1/", "moonshotai/kimi-latest", AiReasoningMode.AUTO, null, null).thinking
+        )
+        assertEquals(
+            ThinkingControl.Effort("high"),
+            aiRequestPolicy("https://api.deepseek.com/v1/", "deepseek-v4.1-flash", AiReasoningMode.HIGH, null, null).thinking
+        )
+        assertEquals(
+            ThinkingControl.Effort("none", ThinkingControl.Effort.Format.ROUTER),
+            aiRequestPolicy("https://openrouter.ai/api/v1/", "openai/gpt-6.1-terra-2026-08", AiReasoningMode.OFF, null, null).thinking
+        )
+        assertEquals(
+            ThinkingControl.Default,
+            aiRequestPolicy(
+                "https://openrouter.ai/api/v1/",
+                "~openrouter/auto",
+                AiReasoningMode.HIGH,
+                null,
+                null,
+                routerInfo = RouterModelInfo(reasoning = true)
+            ).thinking
+        )
+
+        // Transient 502 retries once and succeeds; non-retryable max_tokens limit does not retry.
+        var calls = 0
+        reply = {
+            calls++
+            if (calls == 1) 502 to "<html>502 Bad Gateway</html>" else 200 to ok("OK")
+        }
+        api(config("kimi", "kimi-k3.1-pro")).testConnection()
+        assertEquals(2, calls)
+
+        calls = 0
+        val longError = """{"error":{"message":"Request id 1234567890-abcdefg-very-long-prefix-exceeding-eighty-characters-easily: max_tokens must be <= 4096"}}"""
+        reply = {
+            calls++
+            400 to longError
+        }
+        assertTrue(runCatching { api(config("openai", "gpt-4o-mini")).testConnection() }.isFailure)
+        assertEquals(1, calls)
+    }
 }

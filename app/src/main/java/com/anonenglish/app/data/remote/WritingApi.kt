@@ -23,7 +23,8 @@ fun interface WritingApi {
 class WritingFailure(
     val messageForUser: String,
     val httpCode: Int = 0,
-    val truncated: Boolean = false
+    val truncated: Boolean = false,
+    val rawErrorDetail: String = ""
 ) : Exception(messageForUser)
 
 data class RemoteAiModel(
@@ -181,15 +182,21 @@ class ChatWritingApi(
     }
 
     private fun resolveEndpoint(base: HttpUrl, anthropic: Boolean): HttpUrl {
-        val segments = base.pathSegments.filter { it.isNotEmpty() }
+        val segments = base.pathSegments.filter { it.isNotEmpty() }.toMutableList()
         if (anthropic) {
-            if (segments.lastOrNull() == "messages") return base
-            return base.newBuilder().addPathSegment("messages").build()
+            if (!segments.lastOrNull().equals("messages", ignoreCase = true)) {
+                segments.add("messages")
+            }
+        } else if (segments.size < 2 ||
+            !segments[segments.size - 2].equals("chat", ignoreCase = true) ||
+            !segments.last().equals("completions", ignoreCase = true)
+        ) {
+            segments.add("chat")
+            segments.add("completions")
         }
-        if (segments.size >= 2 && segments[segments.size - 2] == "chat" && segments.last() == "completions") {
-            return base
-        }
-        return base.newBuilder().addPathSegments("chat/completions").build()
+        val builder = base.newBuilder().encodedPath("/")
+        segments.forEach { builder.addPathSegment(it) }
+        return builder.build()
     }
 
     private suspend fun execute(request: Request): String = suspendCancellableCoroutine { cont ->
@@ -204,16 +211,18 @@ class ChatWritingApi(
                     response.use {
                         val text = it.body?.string().orEmpty()
                         if (!it.isSuccessful) {
-                            val detail = extractErrorSnippet(text)
+                            val rawDetail = extractErrorDetail(text)
+                            val detail = rawDetail.take(80)
                             throw WritingFailure(
                                 when (it.code) {
                                     400 -> if (detail.isNotBlank()) "请求参数不被接口接受（HTTP 400：$detail）。" else "请求参数不被接口接受（HTTP 400），请检查模型名称与地址。"
                                     401, 403 -> "服务验证失败（HTTP ${it.code}），请检查 API Key 及模型权限。"
                                     404 -> "接口路径或模型不存在（HTTP 404），请检查 Base URL 与模型名称。"
-                                    429 -> "请求过多或额度不足（HTTP 429），请稍后再试。"
+                                    429 -> "请求过多、触发频率限制或额度不足（HTTP 429），请稍等十几秒后再试。"
                                     else -> "批改服务暂不可用（HTTP ${it.code}），请稍后再试。"
                                 },
-                                httpCode = it.code
+                                httpCode = it.code,
+                                rawErrorDetail = rawDetail
                             )
                         }
                         if (text.isBlank()) throw WritingFailure("批改服务没有返回内容。")
@@ -240,11 +249,18 @@ class ChatWritingApi(
             val firstChoice = root.getValue("choices").jsonArray.first().jsonObject
             val finishReason = firstChoice["finish_reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val msg = firstChoice.getValue("message").jsonObject
-            val content = msg["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val contentEl = msg["content"]
+            val content = when (contentEl) {
+                is JsonPrimitive -> contentEl.contentOrNull.orEmpty()
+                is JsonArray -> contentEl.mapNotNull { part ->
+                    (part as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
+                }.joinToString("\n")
+                else -> ""
+            }
             truncated = finishReason.equals("length", ignoreCase = true)
             raw = content
         }
-        val stripped = stripThinkingAndFence(raw)
+        val stripped = stripThinkingAndFence(raw, extractInnerFence = expectJson)
         if (truncated && (stripped.isBlank() || expectJson)) {
             throw WritingFailure("模型输出被截断，请提高最大输出或切换模型。", truncated = true)
         }
@@ -261,7 +277,7 @@ class ChatWritingApi(
                 append("\n若用户消息中提供 rubric（官方评分标准与写作要点），请严格按五档 15 分制与字数/漏译规则定档估分，并在 encouragement 中明确指出判定档位、主要亮点与扣分点。")
             }
             if (includeReference && effectiveReference.isNotBlank()) {
-                append("\n若用户消息中提供 referenceAnswer（参考范文或参考译文），仅作核对题意要点、关键信息完整度与高分表达基准之用；请结合学生草稿与题意给出高分润色范文或地道参考译文作为 modelAnswer。")
+                append("\n若用户消息中提供 referenceAnswer（参考范文或参考译文），仅作核对题意要点、关键信息完整度与高分表达基准之用；请结合学生草稿原有合理思路与题意给出高分润色版本作为 modelAnswer，避免直接机械照搬 referenceAnswer。")
             }
             if (customGradeInstruction.isNotBlank()) {
                 append("\n学习者附加批改要求（在不违背下方 JSON 格式约束的前提下优先满足）：\n${customGradeInstruction.trim()}")
@@ -298,7 +314,7 @@ class ChatWritingApi(
         val reply = try {
             ping(1024)
         } catch (e: WritingFailure) {
-            if (e.truncated) ping(4096) else throw e
+            if (e.truncated && exchange.policy.limitTokens(4096) > exchange.policy.limitTokens(1024)) ping(4096) else throw e
         }
         if (reply.isBlank()) throw WritingFailure("接口没有返回文本，请检查模型与接口协议。")
         return "连接成功（模型 ${model.trim()} 响应正常）"
@@ -327,6 +343,18 @@ class ChatWritingApi(
             return firstText
         }
         return if (continued.isNotBlank()) mergeContinuation(firstText, continued) else firstText
+    }
+
+    suspend fun generateJson(userContent: String, systemPrompt: String): String {
+        val exchange = ChatExchange()
+        val baseTokens = exchange.policy.limitTokens(explainMaxTokens.coerceIn(1024, 16384))
+        return try {
+            exchange.send(systemPrompt, userContent, baseTokens, jsonMode = true).text
+        } catch (e: WritingFailure) {
+            val next = exchange.policy.limitTokens(maxOf(baseTokens * 2, 8192).coerceAtMost(16384))
+            if (!autoContinueOnTruncate || !e.truncated || next <= baseTokens) throw e
+            exchange.send(systemPrompt, userContent, next, jsonMode = true).text
+        }
     }
 
     /** Only called after explicit consent. Reject known text-only models before sending any image. */
@@ -420,9 +448,14 @@ class ChatWritingApi(
             } catch (e: WritingFailure) {
                 if (e.httpCode != 400) throw e
                 // Keep accepted controls on a targeted fallback. Never increase the requested budget.
-                val detail = e.messageForUser.lowercase()
+                val detail = e.rawErrorDetail.ifBlank { e.messageForUser }.lowercase()
                 val tokenUnsupported = listOf("unsupported", "not supported", "does not support", "unknown",
                     "unrecognized", "不支持", "未知参数").any { it in detail }
+                val nonRetryable = listOf(
+                    "context_length", "context length", "too many tokens", "model_not_found", "上下文长度",
+                    "模型不存在", "model does not exist", "must be <=", "exceeds maximum", "exceeds the maximum",
+                    "maximum allowed", "insufficient", "quota", "content_filter", "超出上限"
+                ).any { it in detail }
                 policy = when {
                     "response_format" in original && "response_format" in detail -> policy.copy(jsonObject = false)
                     tokenUnsupported && policy.tokenField in detail && !anthropic -> {
@@ -432,8 +465,7 @@ class ChatWritingApi(
                     ("temperature" in detail && "temperature" in original) ||
                         ("top_p" in detail && "top_p" in original) -> policy.copy(temperature = null, topP = null)
                     // These errors cannot be fixed by resending the same prompt with different sampling.
-                    listOf("context_length", "context length", "too many tokens", "model_not_found", "上下文长度",
-                        "模型不存在", "model does not exist").any { it in detail } -> throw e
+                    nonRetryable -> throw e
                     else -> policy.copy(temperature = null, topP = null, thinking = ThinkingControl.Default, jsonObject = false)
                 }
                 val fallback = payload()
@@ -444,15 +476,24 @@ class ChatWritingApi(
         }
 
         private suspend fun post(body: JsonObject): String {
-            val builder = Request.Builder().url(resolveEndpoint(base, anthropic))
-                .post(body.toString().toRequestBody(jsonMedia))
-            if (anthropic) {
-                builder.header("x-api-key", apiKey.trim()).header("anthropic-version", "2023-06-01")
-            } else {
-                builder.header("Authorization", "Bearer ${apiKey.trim()}")
-                if (isOpenRouterEndpoint(base)) builder.header("X-Title", "Anon English")
+            fun buildRequest(): Request {
+                val builder = Request.Builder().url(resolveEndpoint(base, anthropic))
+                    .post(body.toString().toRequestBody(jsonMedia))
+                if (anthropic) {
+                    builder.header("x-api-key", apiKey.trim()).header("anthropic-version", "2023-06-01")
+                } else {
+                    builder.header("Authorization", "Bearer ${apiKey.trim()}")
+                    if (isOpenRouterEndpoint(base)) builder.header("X-Title", "Anon English")
+                }
+                return builder.build()
             }
-            return execute(builder.build())
+            return try {
+                execute(buildRequest())
+            } catch (e: WritingFailure) {
+                if (e.httpCode !in setOf(502, 503, 504)) throw e
+                kotlinx.coroutines.delay(1200L)
+                execute(buildRequest())
+            }
         }
     }
 
@@ -525,15 +566,12 @@ internal fun parseRemoteModelsResponse(body: String, openRouter: Boolean = false
     val parsed = rawArray.mapNotNull { elem ->
         val obj = elem as? JsonObject ?: return@mapNotNull null
         if ("id" in obj && (obj["id"] as? JsonPrimitive)?.isString != true) return@mapNotNull null
-        val rawId = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim()
-            ?: (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim()?.removePrefix("models/")
+        fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()
+        val rawId = obj.str("id")
+            ?: obj.str("name")?.removePrefix("models/")
             ?: return@mapNotNull null
         if (rawId.isBlank()) return@mapNotNull null
-        val displayName = (
-            (obj["display_name"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["displayName"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["name"] as? JsonPrimitive)?.contentOrNull
-            )?.trim().orEmpty().let { n ->
+        val displayName = (obj.str("display_name") ?: obj.str("displayName") ?: obj.str("name")).orEmpty().let { n ->
             if (n.equals(rawId, ignoreCase = true) || n.equals("models/$rawId", ignoreCase = true)) "" else n
         }
         val contextLen = (
@@ -549,7 +587,7 @@ internal fun parseRemoteModelsResponse(body: String, openRouter: Boolean = false
         val isFree = rawId.endsWith(":free", ignoreCase = true) ||
             rawId.equals("openrouter/free", ignoreCase = true) ||
             pricingFree
-        val owner = (obj["owned_by"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val owner = obj.str("owned_by").orEmpty()
         val routerInfo = if (openRouter) obj.routerInfo() else null
         val descParts = buildList {
             if (isFree) add("免费")
@@ -573,7 +611,7 @@ internal fun parseRemoteModelsResponse(body: String, openRouter: Boolean = false
 }
 
 internal fun defaultExplainSystemPrompt(): String = """
-    你是大学英语四六级阅读与听力辅导教师。请针对用户提供的单道真题，用通俗清晰的简体中文输出解析，确保每节写完整不要截断，约 180–320 字。
+    你是大学英语四六级阅读与听力辅导教师。请针对用户提供的单道真题，用通俗清晰的简体中文输出解析，确保每节写完整不要截断，每节控制在 1–3 句短句，总字数约 180–320 字。
     严格按以下板块分节排版，禁止使用 Markdown 标题符号（#）、表格、代码块或多余星号（**）：
     【答案依据】指出正确答案对应的原文或语境依据，并说明为什么选该项。
     【错项对比】若消息中提供了学生作答且选错，说明该干扰项为何不对（长篇匹配若附带误选段落，请对比误选段落与正确段落的差异）；若未提供或已答对，简述最易混淆的干扰点。
@@ -616,8 +654,11 @@ internal fun stripMarkdownFence(text: String): String {
     return (match?.groupValues?.get(1) ?: trimmed).trim()
 }
 
-internal fun stripThinkingAndFence(text: String): String {
-    val noThink = text.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+internal fun stripThinkingAndFence(text: String, extractInnerFence: Boolean = true): String {
+    val noClosedThink = text.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "")
+    val openThinkIdx = noClosedThink.indexOf("<think>", ignoreCase = true)
+    val noThink = (if (openThinkIdx >= 0) noClosedThink.substring(0, openThinkIdx) else noClosedThink).trim()
+    if (!extractInnerFence) return stripMarkdownFence(noThink)
     val fencedBlock = Regex("```(?:json)?\\s*([\\s\\S]*?)\\s*```", RegexOption.IGNORE_CASE).find(noThink)
     return (fencedBlock?.groupValues?.get(1) ?: stripMarkdownFence(noThink)).trim()
 }
@@ -650,11 +691,11 @@ internal fun extractJsonObject(text: String): String {
     return clean.substring(start)
 }
 
-private fun extractErrorSnippet(body: String): String = runCatching {
+private fun extractErrorDetail(body: String): String = runCatching {
     val root = Json.parseToJsonElement(body).jsonObject
     val errObj = root["error"] as? JsonObject
     val msg = errObj?.get("message")?.jsonPrimitive?.contentOrNull
         ?: root["message"]?.jsonPrimitive?.contentOrNull
         ?: root["msg"]?.jsonPrimitive?.contentOrNull
-    msg?.trim()?.take(80).orEmpty()
+    msg?.trim()?.take(512).orEmpty()
 }.getOrDefault("")

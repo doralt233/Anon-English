@@ -95,7 +95,7 @@ class RoomStudyRepository(
                     withContext(Dispatchers.IO) {
                         val updated = Level.entries.flatMap { dao.snapshotAttempts(it) }.mapNotNull { row ->
                             val answers = runCatching {
-                                kotlinx.serialization.json.Json.decodeFromString<ExamAnswersSnapshot>(row.answersJson)
+                                providerJson.decodeFromString<ExamAnswersSnapshot>(row.answersJson)
                             }.getOrNull() ?: return@mapNotNull null
                             if (answers.objective.isEmpty()) return@mapNotNull null
                             val paper = exams.paper(row.paperId) ?: return@mapNotNull null
@@ -365,7 +365,10 @@ class RoomStudyRepository(
         parts?.listening?.let { randomStore.markCompleted(RandomPoolKind.listeningFor(attempt.level), listOf(it)) }
         return rowId
     }
-    override suspend fun deleteExamAttempt(id: Long) = dao.deleteAttempt(id)
+    override suspend fun deleteExamAttempt(id: Long) {
+        dao.deleteAttempt(id)
+        rebuildPracticeProgress()
+    }
 
     override fun randomOrderEnabled(): Boolean = randomStore.isEnabled()
 

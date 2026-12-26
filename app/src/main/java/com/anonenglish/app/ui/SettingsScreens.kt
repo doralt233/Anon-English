@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,7 +36,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +58,7 @@ import com.anonenglish.app.ui.theme.*
 import com.anonenglish.app.updater.UpdateUiState
 import com.anonenglish.app.viewmodel.StudyState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import kotlin.math.roundToInt
@@ -279,8 +283,10 @@ fun SettingsHubScreen(
                     title = "语音与发音源",
                     subtitle = if (voiceDiag.onlineEnabled) {
                         "${accent.label} · 首选 ${voiceDiag.selectedSourceName} · 已缓存 ${voiceDiag.onlineCacheCount} 条"
+                    } else if (voiceDiag.onlineCacheCount > 0) {
+                        "${accent.label} · 优先系统语音 · 已存 ${voiceDiag.onlineCacheCount} 条离线发音"
                     } else {
-                        "${accent.label} · 仅使用系统 TTS 语音"
+                        "${accent.label} · 优先系统 TTS 语音"
                     },
                     tag = "settingsEntry_audio",
                     onClick = openAudio
@@ -646,16 +652,25 @@ fun AudioSettingsScreen(
             SettingsSectionHeader("默认口音与路由策略")
             SettingsGroupCard {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    val stackAccent = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale > 1.15f
+                    if (stackAccent) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("英语口音偏好", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text("可随时在背词页顶部快捷切换", fontSize = 12.sp, color = Muted)
+                            AccentPicker(accent, changeAccent)
                         }
-                        AccentPicker(accent, changeAccent)
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("英语口音偏好", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Text("可随时在背词页顶部快捷切换", fontSize = 12.sp, color = Muted)
+                            }
+                            AccentPicker(accent, changeAccent)
+                        }
                     }
                 }
                 SettingsRowDivider()
@@ -843,23 +858,29 @@ fun AudioSettingsScreen(
                             modifier = Modifier.weight(1f)
                         ) { Text("试听长句", fontSize = 13.sp) }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         TextButton(
                             onClick = withFeedback { speech.recheckSystemVoice() },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("重新检测", fontSize = 12.5.sp) }
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) { Text("重新检测", fontSize = 12.5.sp, maxLines = 1) }
                         TextButton(
                             onClick = withFeedback {
                                 if (!diag.ttsReady) speech.recheckSystemVoice()
                                 showEnginePicker = true
                             },
-                            modifier = Modifier.weight(1f).testTag("voiceSelectEngine")
-                        ) { Text("切换引擎", fontSize = 12.5.sp) }
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("voiceSelectEngine")
+                        ) { Text("切换引擎", fontSize = 12.5.sp, maxLines = 1) }
                         if (diag.onlineCacheCount > 0) {
                             TextButton(
                                 onClick = withFeedback { speech.clearOnlineCache() },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("清理缓存", fontSize = 12.5.sp, color = DangerInk) }
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) { Text("清理缓存", fontSize = 12.5.sp, color = DangerInk, maxLines = 1) }
                         }
                     }
                 }
@@ -939,7 +960,7 @@ private fun CustomVoiceSourceEditorCard(
     var usUrl by remember(initial) { mutableStateOf(initial?.usUrlTemplate.orEmpty()) }
     var ukUrl by remember(initial) { mutableStateOf(initial?.ukUrlTemplate.orEmpty()) }
     var note by remember(initial) { mutableStateOf(initial?.note.orEmpty()) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember(initial) { mutableStateOf<String?>(null) }
 
     Column(
         Modifier
@@ -1049,6 +1070,7 @@ fun ListeningCacheSettingsScreen(
     back: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val manager = remember(context) { (context.applicationContext as AnonApplication).listeningAudioCache }
     val overview by manager.overview.collectAsStateWithLifecycle()
     var tab by rememberSaveable(initialLevel) { mutableIntStateOf(if (initialLevel == Level.CET6) 1 else 0) }
@@ -1123,9 +1145,9 @@ fun ListeningCacheSettingsScreen(
                         ListeningTrackCacheRow(
                             track = track,
                             index = index,
-                            onDownload = { manager.download(track.url) },
-                            onCancel = { manager.cancel(track.url) },
-                            onDelete = { manager.delete(track.url) }
+                            onDownload = { scope.launch(Dispatchers.IO) { manager.download(track.url) } },
+                            onCancel = { scope.launch(Dispatchers.IO) { manager.cancel(track.url) } },
+                            onDelete = { scope.launch(Dispatchers.IO) { manager.delete(track.url) } }
                         )
                     }
                 }
@@ -1138,7 +1160,11 @@ fun ListeningCacheSettingsScreen(
             it.status == TrackCacheStatus.NOT_DOWNLOADED || it.status == TrackCacheStatus.FAILED
         }
         val estimate = pending.sumOf { it.estimateBytes }
-        val free = remember { context.filesDir.usableSpace }
+        var free by remember(confirmBatch) { mutableStateOf<Long?>(null) }
+        LaunchedEffect(confirmBatch) {
+            free = withContext(Dispatchers.IO) { context.filesDir.usableSpace }
+        }
+        val freeBytes = free
         var wifiMissing by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { confirmBatch = false },
@@ -1146,19 +1172,28 @@ fun ListeningCacheSettingsScreen(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("${pending.size} 条录音，预计需要 ${formatStorageBytes(estimate)}。共享录音只下载一次。")
-                    Text("本机可用 ${formatStorageBytes(free)}", color = Muted)
-                    Row(Modifier.fillMaxWidth().clickable { onlyWifi = !onlyWifi; wifiMissing = false },
-                        verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (freeBytes == null) "正在检查本机可用空间…" else "本机可用 ${formatStorageBytes(freeBytes)}",
+                        color = Muted
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(
+                            value = onlyWifi,
+                            role = Role.Checkbox,
+                            onValueChange = { onlyWifi = it; wifiMissing = false }
+                        ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Checkbox(checked = onlyWifi, onCheckedChange = null, modifier = Modifier.size(48.dp))
                         Text("仅在 Wi-Fi 下下载")
                     }
-                    if (free < estimate) Text("可用空间不足，请先清理存储。", color = DangerInk)
+                    if (freeBytes != null && freeBytes < estimate) Text("可用空间不足，请先清理存储。", color = DangerInk)
                     if (wifiMissing) Text("未连接 Wi-Fi，请连接后重试。", color = DangerInk)
                     if (!onlyWifi) Text("可能使用移动数据。", color = Muted)
                 }
             },
             confirmButton = {
-                TextButton(enabled = free >= estimate && pending.isNotEmpty(), onClick = withFeedback {
+                TextButton(enabled = freeBytes != null && freeBytes >= estimate && pending.isNotEmpty(), onClick = withFeedback {
                     wifiMissing = onlyWifi && !context.onWifi()
                     if (!wifiMissing) {
                         manager.downloadAllForLevel(activeLevel, onlyWifi)
@@ -1170,15 +1205,23 @@ fun ListeningCacheSettingsScreen(
         )
     }
     if (confirmClearAll) {
+        val clearMsg = buildString {
+            if (overview.downloadedCount > 0) {
+                append("将删除已下载的 ${overview.downloadedCount} 套离线原声（释放 ${formatStorageBytes(overview.totalBytes)}）")
+                if (overview.activeDownloads > 0) append("，并同时取消正在进行的 ${overview.activeDownloads} 项下载")
+                append("。")
+            } else {
+                append("将取消正在进行的 ${overview.activeDownloads} 项下载。")
+            }
+            append("不影响做题记录和错题本，随时可重新下载。")
+        }
         AlertDialog(
             onDismissRequest = { confirmClearAll = false },
             title = { Text("清空全部真题听力缓存？") },
-            text = {
-                Text("将删除已下载的 ${overview.downloadedCount} 套离线原声（释放 ${formatStorageBytes(overview.totalBytes)}），不影响做题记录和错题本，随时可重新下载。")
-            },
+            text = { Text(clearMsg) },
             confirmButton = {
                 TextButton(onClick = withFeedback {
-                    manager.clearAll()
+                    scope.launch(Dispatchers.IO) { manager.clearAll() }
                     confirmClearAll = false
                 }) { Text("确认清空", color = DangerInk) }
             },
@@ -1243,13 +1286,14 @@ private fun ListeningCacheOverviewCard(
                         fontWeight = FontWeight.Bold
                     )
                 }
+                val canClear = overview.downloadedCount > 0 || overview.activeDownloads > 0
                 OutlinedButton(
-                    enabled = overview.downloadedCount > 0 || overview.activeDownloads > 0,
+                    enabled = canClear,
                     onClick = withFeedback(onRequestClearAll),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("clearAllListening")
                 ) {
-                    Text("清空", fontSize = 13.sp, color = if (overview.downloadedCount > 0) DangerInk else Muted)
+                    Text("清空", fontSize = 13.sp, color = if (canClear) DangerInk else Muted)
                 }
             }
         }

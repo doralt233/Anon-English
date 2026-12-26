@@ -19,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -39,6 +41,7 @@ import com.anonenglish.app.ui.components.*
 import com.anonenglish.app.ui.theme.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 
 private val aiOkInk: Color @Composable get() = SuccessInk
@@ -74,7 +77,11 @@ fun AiSettingsScreen(
 ) {
     val scope = rememberCoroutineScope()
     var draft by remember(aiConfig) { mutableStateOf(aiConfig) }
-    val requestPlan = remember(draft) { draft.requestPlan() }
+    val requestPlan = remember(
+        draft.baseUrl, draft.model, draft.reasoningMode, draft.explainMaxTokens, draft.gradeMaxTokens,
+        draft.autoContinueOnTruncate, draft.defaultTemperature, draft.defaultTopP,
+        draft.modelOverrides, draft.customProviders, draft.openRouterModels
+    ) { draft.requestPlan() }
     var activeProviderId by remember(aiConfig) { mutableStateOf(matchedProvider(aiConfig).id) }
     var tierFilter by remember(activeProviderId) { mutableStateOf(ModelTierFilter.ALL) }
     val allProviders = remember(draft.customProviders, draft.customModels, draft.hiddenModels) { draft.allProviderPresets() }
@@ -119,6 +126,12 @@ fun AiSettingsScreen(
     var fetchedModels by remember(catalogueUrl, catalogueKey) { mutableStateOf<List<RemoteAiModel>>(emptyList()) }
     var fetchQuery by remember(catalogueUrl, catalogueKey) { mutableStateOf("") }
     var fetchOnlyFree by remember(catalogueUrl, catalogueKey) { mutableStateOf(false) }
+    DisposableEffect(catalogueUrl, catalogueKey) {
+        onDispose {
+            fetchJob?.cancel()
+            fetchJob = null
+        }
+    }
 
     fun closeCatalogue() {
         fetchJob?.cancel()
@@ -130,13 +143,21 @@ fun AiSettingsScreen(
     fun effectiveBaseUrlForActive(): String =
         draft.baseUrl.trim().ifBlank { activeProvider.defaultBaseUrl }
 
+    fun applyEndpointPreservingBlankDefault(targetUrl: String): AiConfig =
+        if (draft.baseUrl.isBlank() && targetUrl == activeProvider.defaultBaseUrl) {
+            draft.copy(baseUrl = targetUrl)
+        } else {
+            draft.withEndpoint(targetUrl)
+        }
+
     fun launchFetchModels(force: Boolean = false) {
         val targetUrl = effectiveBaseUrlForActive()
+        val expectedKey = draft.apiKey.trim()
         showFetchModelsDialog = true
         if (!force && fetchedModels.isNotEmpty() && fetchModelsError == null) {
             return
         }
-        val queryConfig = draft.withEndpoint(targetUrl).sanitized()
+        val queryConfig = applyEndpointPreservingBlankDefault(targetUrl).sanitized()
         fetchJob?.cancel()
         fetchingModels = true
         fetchModelsError = null
@@ -148,10 +169,13 @@ fun AiSettingsScreen(
         fetchJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val list = ChatWritingApi.from(queryConfig).fetchAvailableModels()
-                fetchedModels = list
-                if (providerIdForEndpoint(queryConfig.baseUrl) == "openrouter" &&
-                    effectiveBaseUrlForActive().trimEnd('/') == targetUrl.trimEnd('/')
+                if (effectiveBaseUrlForActive().trimEnd('/') != targetUrl.trimEnd('/') ||
+                    draft.apiKey.trim() != expectedKey
                 ) {
+                    return@launch
+                }
+                fetchedModels = list
+                if (providerIdForEndpoint(queryConfig.baseUrl) == "openrouter") {
                     val capabilities = list.mapNotNull { model ->
                         model.routerInfo?.let { model.id.lowercase() to it }
                     }.toMap()
@@ -161,6 +185,11 @@ fun AiSettingsScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (effectiveBaseUrlForActive().trimEnd('/') != targetUrl.trimEnd('/') ||
+                    draft.apiKey.trim() != expectedKey
+                ) {
+                    return@launch
+                }
                 fetchModelsError = when (e) {
                     is WritingFailure -> e.messageForUser
                     is IOException -> "网络请求失败（${e.message ?: "请检查网络或代理"}），请稍后重试。"
@@ -252,6 +281,7 @@ fun AiSettingsScreen(
                 val currentEndpointProviderId = remember(draft.baseUrl, draft.model, draft.customProviders) {
                     providerIdForEndpoint(draft.baseUrl, draft.model, draft.customProviders)
                 }
+                val isDarkTheme = LocalDark.current
                 FlowRow(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -262,7 +292,7 @@ fun AiSettingsScreen(
                         val hasFree = preset.models.any { it.badge.isNotBlank() }
                         val currentMatchesPreset = currentEndpointProviderId == preset.id
                         val hasSavedKey = draft.saveProviderKeysLocally &&
-                            ((currentMatchesPreset && draft.apiKey.isNotBlank()) || !draft.savedProviders[preset.id]?.apiKey.isNullOrBlank())
+                            ((currentMatchesPreset && draft.apiKey.isNotBlank()) || draft.hasValidSavedProfileFor(preset))
                         FilterChip(
                             selected = selected,
                             onClick = withFeedback {
@@ -287,13 +317,24 @@ fun AiSettingsScreen(
                                             "已存",
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (selected) Color(0xFFFFF3B0) else AccentColor
+                                            color = when {
+                                                !selected -> AccentColor
+                                                isDarkTheme -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f)
+                                                else -> Color(0xFFFFF3B0)
+                                            }
                                         )
                                     } else if (hasFree) {
                                         Box(
                                             Modifier
                                                 .size(6.dp)
-                                                .background(if (selected) Color(0xFFA7F3D0) else aiOkInk, CircleShape)
+                                                .background(
+                                                    when {
+                                                        !selected -> aiOkInk
+                                                        isDarkTheme -> MaterialTheme.colorScheme.onPrimary
+                                                        else -> Color(0xFFA7F3D0)
+                                                    },
+                                                    CircleShape
+                                                )
                                         )
                                     }
                                 }
@@ -323,12 +364,18 @@ fun AiSettingsScreen(
                 }
                 if (hasBothTiers) {
                     Spacer(Modifier.height(8.dp))
-                    Row(
+                    FlowRow(
                         Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text("计费档位", fontSize = 12.sp, color = Muted, fontWeight = FontWeight.Medium)
+                        Text(
+                            "计费档位",
+                            Modifier.align(Alignment.CenterVertically),
+                            fontSize = 12.sp,
+                            color = Muted,
+                            fontWeight = FontWeight.Medium
+                        )
                         ModelTierFilter.entries.forEach { tier ->
                             val selected = tier == tierFilter
                             FilterChip(
@@ -371,12 +418,12 @@ fun AiSettingsScreen(
                         when (activeProvider.id) {
                             "zhipu" -> {
                                 val codingMode = draft.baseUrl.trim().contains("/coding/", ignoreCase = true)
-                                Row(
+                                FlowRow(
                                     Modifier.fillMaxWidth().padding(top = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Text("付费通道", fontSize = 11.sp, color = Muted)
+                                    Text("付费通道", Modifier.align(Alignment.CenterVertically), fontSize = 11.sp, color = Muted)
                                     FilterChip(
                                         selected = !codingMode,
                                         onClick = withFeedback { draft = draft.withEndpoint(ZHIPU_PAYG_URL) },
@@ -507,8 +554,9 @@ fun AiSettingsScreen(
                         color = Muted, fontSize = 12.sp
                     )
                 }
+                val chunkedModels = remember(visibleModels) { visibleModels.chunked(2) }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    visibleModels.chunked(2).forEach { pair ->
+                    chunkedModels.forEach { pair ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             pair.forEach { option ->
                                 val targetId = option.id
@@ -841,22 +889,29 @@ fun AiSettingsScreen(
 
             Panel {
                 var editPerModel by remember { mutableStateOf(true) }
+                var overrideResetTick by remember { mutableIntStateOf(0) }
                 val activeModelId = draft.model.trim()
-                val activeModelOv = remember(draft.modelOverrides, activeProvider.id, activeModelId) {
-                    draft.modelOverrideFor(activeProvider.id, activeModelId)
+                val overrideProviderId = remember(draft.baseUrl, activeModelId, draft.customProviders) {
+                    providerIdForEndpoint(draft.baseUrl, activeModelId, draft.customProviders)
+                }
+                val activeModelOv = remember(draft.modelOverrides, overrideProviderId, activeModelId) {
+                    draft.modelOverrideFor(overrideProviderId, activeModelId)
                 }
                 val hasActiveOverride = !activeModelOv.isEmpty
                 val effectiveNow = requestPlan.preferred
                 val canEditPerModel = editPerModel && activeModelId.isNotEmpty()
                 fun updateActiveOverride(transform: (ModelParamOverride) -> ModelParamOverride) {
                     if (activeModelId.isBlank()) return
-                    draft = draft.withModelOverride(activeProvider.id, activeModelId, transform(activeModelOv))
+                    draft = draft.withModelOverride(overrideProviderId, activeModelId, transform(activeModelOv))
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Subheading("模型预设参数自定义", Modifier.weight(1f))
                     if (canEditPerModel && hasActiveOverride) {
                         TextButton(
-                            onClick = withFeedback { draft = draft.resetModelOverride(activeProvider.id, activeModelId) },
+                            onClick = withFeedback {
+                                draft = draft.resetModelOverride(overrideProviderId, activeModelId)
+                                overrideResetTick++
+                            },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier.testTag("resetModelOverride")
                         ) { Text("恢复默认", fontSize = 12.sp) }
@@ -980,7 +1035,7 @@ fun AiSettingsScreen(
                     lineHeight = 17.sp,
                     modifier = Modifier.padding(top = 2.dp)
                 )
-                key(activeProvider.id, activeModelId, canEditPerModel) {
+                key(overrideProviderId, activeModelId, canEditPerModel) {
                     if (!canEditPerModel || !policy.temperatureLocked) {
                         SamplingField(
                             "采样温度", "modelTempInput", temperaturePresetOptions, 0.0..2.0, canEditPerModel,
@@ -1004,7 +1059,7 @@ fun AiSettingsScreen(
                 Text("学习助手 / AI 精讲最大输出（tokens）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
                 val currentExplainTokens = if (canEditPerModel) activeModelOv.explainMaxTokens else draft.explainMaxTokens
-                var explainTokenInput by remember(canEditPerModel, activeProvider.id, activeModelId, currentExplainTokens) {
+                var explainTokenInput by remember(canEditPerModel, overrideProviderId, activeModelId, overrideResetTick) {
                     mutableStateOf(currentExplainTokens?.toString().orEmpty())
                 }
                 FlowRow(
@@ -1060,7 +1115,7 @@ fun AiSettingsScreen(
                 Text("作文 / 翻译批改最大输出（tokens）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
                 val currentGradeTokens = if (canEditPerModel) activeModelOv.gradeMaxTokens else draft.gradeMaxTokens
-                var gradeTokenInput by remember(canEditPerModel, activeProvider.id, activeModelId, currentGradeTokens) {
+                var gradeTokenInput by remember(canEditPerModel, overrideProviderId, activeModelId, overrideResetTick) {
                     mutableStateOf(currentGradeTokens?.toString().orEmpty())
                 }
                 FlowRow(
@@ -1113,50 +1168,98 @@ fun AiSettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(6.dp))
+                Text("手动填写上限：精讲 512–16384 · 批改 1024–32768", color = Muted, fontSize = 11.5.sp)
+                Spacer(Modifier.height(4.dp))
                 // A partial number such as "3" must stay editable while the user enters "32768".
                 val explainInvalid = explainTokenInput.isNotBlank() && explainTokenInput.trim().toIntOrNull()?.let { it in 512..16384 } != true
                 val gradeInvalid = gradeTokenInput.isNotBlank() && gradeTokenInput.trim().toIntOrNull()?.let { it in 1024..32768 } != true
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = explainTokenInput,
-                        isError = explainInvalid,
-                        onValueChange = { raw ->
-                            explainTokenInput = raw
-                            val parsed = raw.trim().toIntOrNull()?.takeIf { it in 512..16384 }
-                            if (canEditPerModel) {
-                                if (raw.isBlank() || parsed != null) updateActiveOverride { it.copy(explainMaxTokens = parsed) }
-                            } else if (parsed != null) {
-                                draft = draft.copy(explainMaxTokens = parsed)
-                            }
-                        },
-                        label = { Text("精讲上限(512–16384)") },
-                        placeholder = { Text(draft.explainMaxTokens.toString(), color = Muted) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f).testTag("explainTokenInput"),
-                        shape = RoundedCornerShape(12.dp),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
-                    )
-                    OutlinedTextField(
-                        value = gradeTokenInput,
-                        isError = gradeInvalid,
-                        onValueChange = { raw ->
-                            gradeTokenInput = raw
-                            val parsed = raw.trim().toIntOrNull()?.takeIf { it in 1024..32768 }
-                            if (canEditPerModel) {
-                                if (raw.isBlank() || parsed != null) updateActiveOverride { it.copy(gradeMaxTokens = parsed) }
-                            } else if (parsed != null) {
-                                draft = draft.copy(gradeMaxTokens = parsed)
-                            }
-                        },
-                        label = { Text("批改上限(1024–32768)") },
-                        placeholder = { Text(draft.gradeMaxTokens.toString(), color = Muted) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f).testTag("gradeTokenInput"),
-                        shape = RoundedCornerShape(12.dp),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
-                    )
+                val stackTokenFields = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale > 1.15f
+                if (stackTokenFields) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = explainTokenInput,
+                            isError = explainInvalid,
+                            onValueChange = { raw ->
+                                explainTokenInput = raw
+                                val parsed = raw.trim().toIntOrNull()?.takeIf { it in 512..16384 }
+                                if (canEditPerModel) {
+                                    if (raw.isBlank() || parsed != null) updateActiveOverride { it.copy(explainMaxTokens = parsed) }
+                                } else if (parsed != null) {
+                                    draft = draft.copy(explainMaxTokens = parsed)
+                                }
+                            },
+                            label = { Text("精讲上限", maxLines = 1) },
+                            placeholder = { Text(draft.explainMaxTokens.toString(), color = Muted) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth().testTag("explainTokenInput"),
+                            shape = RoundedCornerShape(12.dp),
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
+                        )
+                        OutlinedTextField(
+                            value = gradeTokenInput,
+                            isError = gradeInvalid,
+                            onValueChange = { raw ->
+                                gradeTokenInput = raw
+                                val parsed = raw.trim().toIntOrNull()?.takeIf { it in 1024..32768 }
+                                if (canEditPerModel) {
+                                    if (raw.isBlank() || parsed != null) updateActiveOverride { it.copy(gradeMaxTokens = parsed) }
+                                } else if (parsed != null) {
+                                    draft = draft.copy(gradeMaxTokens = parsed)
+                                }
+                            },
+                            label = { Text("批改上限", maxLines = 1) },
+                            placeholder = { Text(draft.gradeMaxTokens.toString(), color = Muted) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth().testTag("gradeTokenInput"),
+                            shape = RoundedCornerShape(12.dp),
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
+                        )
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = explainTokenInput,
+                            isError = explainInvalid,
+                            onValueChange = { raw ->
+                                explainTokenInput = raw
+                                val parsed = raw.trim().toIntOrNull()?.takeIf { it in 512..16384 }
+                                if (canEditPerModel) {
+                                    if (raw.isBlank() || parsed != null) updateActiveOverride { it.copy(explainMaxTokens = parsed) }
+                                } else if (parsed != null) {
+                                    draft = draft.copy(explainMaxTokens = parsed)
+                                }
+                            },
+                            label = { Text("精讲上限", maxLines = 1) },
+                            placeholder = { Text(draft.explainMaxTokens.toString(), color = Muted) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f).testTag("explainTokenInput"),
+                            shape = RoundedCornerShape(12.dp),
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
+                        )
+                        OutlinedTextField(
+                            value = gradeTokenInput,
+                            isError = gradeInvalid,
+                            onValueChange = { raw ->
+                                gradeTokenInput = raw
+                                val parsed = raw.trim().toIntOrNull()?.takeIf { it in 1024..32768 }
+                                if (canEditPerModel) {
+                                    if (raw.isBlank() || parsed != null) updateActiveOverride { it.copy(gradeMaxTokens = parsed) }
+                                } else if (parsed != null) {
+                                    draft = draft.copy(gradeMaxTokens = parsed)
+                                }
+                            },
+                            label = { Text("批改上限", maxLines = 1) },
+                            placeholder = { Text(draft.gradeMaxTokens.toString(), color = Muted) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f).testTag("gradeTokenInput"),
+                            shape = RoundedCornerShape(12.dp),
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
+                        )
+                    }
                 }
                 if (explainInvalid || gradeInvalid) {
                     Text("请输入标注范围内的整数。当前仍使用上次的有效设置。", color = DangerInk, fontSize = 12.sp)
@@ -1468,7 +1571,13 @@ fun AiSettingsScreen(
         var name by remember { mutableStateOf("") }
         var url by remember { mutableStateOf("https://") }
         var modelId by remember { mutableStateOf("") }
-        val urlValid = url.trim().startsWith("https://", ignoreCase = true) && url.trim().length > 10
+        val parsedUrl = url.trim().toHttpUrlOrNull()
+        val urlValid = parsedUrl != null && parsedUrl.isHttps &&
+            parsedUrl.username.isEmpty() && parsedUrl.password.isEmpty() &&
+            parsedUrl.query == null && parsedUrl.fragment == null
+        val urlErrorText = if (url.trim().length > 8 && !urlValid) {
+            "请填写合法的 HTTPS 地址，不要包含账号密码、查询参数或 # 片段。"
+        } else null
         AlertDialog(
             onDismissRequest = { showAddProviderDialog = false },
             title = { Text("添加自定义 API 接口") },
@@ -1488,6 +1597,8 @@ fun AiSettingsScreen(
                         onValueChange = { url = it.take(240) },
                         label = { Text("Base URL（必须 https://）") },
                         placeholder = { Text("https://api.example.com/v1/") },
+                        isError = urlErrorText != null,
+                        supportingText = urlErrorText?.let { msg -> { Text(msg, color = DangerInk, fontSize = 11.sp) } },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("customProviderUrl")
                     )
@@ -1653,7 +1764,7 @@ fun AiSettingsScreen(
                                                 )
                                                 .clickable(onClick = withFeedback {
                                                     testMessage = null
-                                                    draft = draft.withEndpoint(targetUrl).copy(model = item.id)
+                                                    draft = applyEndpointPreservingBlankDefault(targetUrl).copy(model = item.id)
                                                     closeCatalogue()
                                                 })
                                                 .padding(horizontal = 10.dp, vertical = 8.dp),

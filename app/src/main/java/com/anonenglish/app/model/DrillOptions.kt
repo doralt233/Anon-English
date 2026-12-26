@@ -126,20 +126,21 @@ internal class DrillOptionBank(
     )
 
     fun make(words: List<WordEntity>, mode: DrillMode, random: Random): List<DrillQuestion> {
-        if (mode.typing) return words.map { DrillQuestion(it, emptyList()) }
+        val validWords = words.filter { it.english.isNotBlank() }
+        if (mode.typing) return validWords.map { DrillQuestion(it, emptyList()) }
         val english = mode == DrillMode.ZH_EN
         val used = mutableMapOf<String, Int>()
-        return words.map { word ->
+        return validWords.map { word ->
             val target = Entry(word.pair(), word.partOfSpeech, word.meaning)
             val selected = mutableListOf(target)
             fun Entry.label() = if (english) en else zh
-            fun offer(pool: List<Entry>) {
+            fun offer(pool: List<Entry>, enforceLengthBand: Boolean = true) {
                 if (selected.size >= 4) return
                 val shortlist = PriorityQueue<Pick>(compareBy { it.score })
                 for (candidate in pool) {
                     if (candidate.en == target.en || candidate.zh == "暂无释义" || candidate.en.isBlank()) continue
                     val delta = abs(target.label().length - candidate.label().length)
-                    if (pool.size > 80 && delta > 3 && !candidate.manual) continue
+                    if (enforceLengthBand && pool.size > 80 && delta > 3 && !candidate.manual) continue
                     val similarity = if (english) visualScore(target.en, candidate.en)
                         else meaningScore(target.zh, candidate.zh)
                     val score = similarity - 10 * delta - (used[candidate.en] ?: 0) * 22 +
@@ -170,9 +171,11 @@ internal class DrillOptionBank(
                         if (balanced && selected.size == 3) {
                             val labels = selected.drop(1).map { it.label() } + c.label()
                             val answer = target.label()
+                            val firstChar = labels[0].firstOrNull()
+                            val lastChar = labels[0].lastOrNull()
                             if (labels.all { it.length < answer.length } || labels.all { it.length > answer.length }) continue
-                            if (labels.all { it.first() == labels[0].first() } && answer.first() != labels[0].first()) continue
-                            if (labels.all { it.last() == labels[0].last() } && answer.last() != labels[0].last()) continue
+                            if (firstChar != null && labels.all { it.firstOrNull() == firstChar } && answer.firstOrNull() != firstChar) continue
+                            if (lastChar != null && labels.all { it.lastOrNull() == lastChar } && answer.lastOrNull() != lastChar) continue
                             if (!english && labels.all { ('，' in it) != ('，' in answer) }) continue
                         }
                         selected += c
@@ -181,11 +184,12 @@ internal class DrillOptionBank(
                 }
             }
             val curated = alternatives[target.en].orEmpty().map { pair ->
-                Entry(pair, target.pos, pair.chinese + "；" + byEnglish[pair.english]?.full.orEmpty(), true)
+                Entry(pair, target.pos, pair.chinese + "；" + byEnglish[pair.english.lowercase()]?.full.orEmpty(), true)
             }
             offer(byPos[target.pos].orEmpty() + curated)
             offer(catalog)
-            offer(fallback.map { Entry(it, "") })
+            if (selected.size < 4) offer(catalog, enforceLengthBand = false)
+            offer(fallback.map { Entry(it, "") }, enforceLengthBand = false)
             val options = selected.map { it.pair }.shuffled(random)
             selected.drop(1).forEach { used[it.en] = (used[it.en] ?: 0) + 1 }
             DrillQuestion(word, options)

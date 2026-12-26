@@ -139,7 +139,7 @@ class ExamViewModel(
         if (history == null) {
             val blank = ExamSessionState(paper, mode, tabs, tabs.first())
             if (draft == null || draft.mode != mode.name || draft.paperId != paper.id) return blank
-            val data = json.decodeFromString<ExamAnswersSnapshot>(draft.content)
+            val data = runCatching { json.decodeFromString<ExamAnswersSnapshot>(draft.content) }.getOrNull() ?: return blank
             return blank.copy(
                 answers = data.objective, writingDraft = data.writingDraft, translationDraft = data.translationDraft,
                 activeTab = tabs.firstOrNull { it.name == draft.tab } ?: tabs.first(),

@@ -90,9 +90,9 @@ fun ExamSessionScreen(
     }
     LaunchedEffect(vm, state.submitted) {
         if (!state.submitted) {
-            vm.state.map { it.elapsedSec / 10 }.distinctUntilChanged().collect { bucket ->
+            vm.state.map { it.elapsedSec / 10 }.distinctUntilChanged().collect { _ ->
                 val cur = vm.state.value
-                if (!cur.submitted && (cur.hasAnyInput || draft != null || bucket >= 1)) {
+                if (!cur.submitted && (cur.hasAnyInput || draft != null)) {
                     vm.checkpoint()?.let { library.keep(it) }
                 }
             }
@@ -101,7 +101,7 @@ fun ExamSessionScreen(
     val shouldSave by rememberUpdatedState(dirty)
     LifecycleStartEffect(vm) {
         onStopOrDispose {
-            if (shouldSave || vm.state.value.hasAnyInput || vm.state.value.elapsedSec >= 10)
+            if (shouldSave || vm.state.value.hasAnyInput || draft != null)
                 vm.checkpoint()?.let { library.keep(it) }
         }
     }
@@ -559,7 +559,12 @@ private fun ScoreSummaryBanner(
             color = Muted, fontSize = 12.sp
         )
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             if (state.objectiveQuestionNos.isNotEmpty()) {
                 FilterChip(
                     selected = state.reviewOnlyWrong,
@@ -567,7 +572,6 @@ private fun ScoreSummaryBanner(
                     label = { Text(if (state.reviewOnlyWrong) "显示全部题目" else "仅看错题") }
                 )
             }
-            Spacer(Modifier.weight(1f))
             OutlinedButton(onClick = withFeedback(onRestart), shape = RoundedCornerShape(12.dp)) {
                 Text("再练一遍")
             }
@@ -871,7 +875,8 @@ private fun BankedClozeSection(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = bg,
-                shadowElevation = 1.dp,
+                border = BorderStroke(1.dp, Line),
+                shadowElevation = 0.dp,
                 modifier = Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .clickable(enabled = !state.submitted, onClick = withFeedback { pickingBlankNo = item.no })
@@ -1682,7 +1687,11 @@ private fun SubjectiveExamSection(
                         Spacer(Modifier.height(6.dp))
                         Text(state.subjectiveError, color = examWrongInk, fontSize = 14.sp, lineHeight = 21.sp)
                         Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Button(onClick = withFeedback(onRetryAi), shape = RoundedCornerShape(12.dp)) {
                                 Text("重试 AI 批改", fontSize = 13.sp)
                             }

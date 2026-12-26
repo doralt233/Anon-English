@@ -155,7 +155,7 @@ private fun baseRequestPolicy(
                     id == "glm-5" || id == "glm-5-turbo" || id == "glm-5.3" || id.startsWith("glm-5.2"))
         }
         "deepseek" -> when {
-            id == "deepseek-flash" || id == "deepseek-v4-pro" || id == "deepseek-v4-flash" -> {
+            id == "deepseek-flash" || id == "deepseek-v4-pro" || id == "deepseek-v4-flash" || id == "deepseek-v4.1-flash" -> {
                 val flash = id != "deepseek-v4-pro"
                 if (fast) defaults.copy(
                     thinking = toggle(false), textOnly = !flash,
@@ -185,7 +185,7 @@ private fun baseRequestPolicy(
                 thinking = if (fast) flag(false) else effort
             )
             id.startsWith("minimax/minimax-m4") || id.startsWith("minimax/minimax-m3") ->
-                locked("固定温度 1.0、Top P 0.95", if (id == "minimax/minimax-m3") always else effort)
+                locked("固定温度 1.0、Top P 0.95", if (id.startsWith("minimax/minimax-m3")) always else effort)
                     .copy(fixedTemperature = 1.0, fixedTopP = 0.95, jsonObject = false)
             id.startsWith("qwen3.6-") || id.startsWith("qwen3.5-") -> defaults.copy(
                 temperature = temp?.coerceAtMost(1.99), thinking = flag(!fast), jsonObject = fast
@@ -219,7 +219,7 @@ private fun baseRequestPolicy(
                 routed.startsWith("openai/gpt-6") || routed.startsWith("openai/gpt-5") -> {
                     val control = when {
                         "-pro" in routed || "-chat" in routed -> ThinkingControl.Default
-                        off && (routed.endsWith("-terra") || routed.endsWith("-luna")) -> routedEffort("none")
+                        off && (routed.startsWith("openai/gpt-6.1-terra") || routed.startsWith("openai/gpt-6-luna")) -> routedEffort("none")
                         else -> routedEffort()
                     }
                     locked("采样使用模型默认值", control)

@@ -67,9 +67,9 @@ private val tutorialSteps = listOf(
         icon = Glyphs.Sound,
         secondaryIcon = Glyphs.Book,
         highlights = listOf(
-            "首页点击「修改目标」或进设置，5–100 词随时调整",
-            "系统缺失目标口音时自动缓存并后台静默预载下一张词卡",
-            "可在「设置 → 语音与发音源」挑选内置源或添加自定义发音源"
+            "首页支持一键「继续上次练习」，单篇阅读、听力与限时模考独立保存进度",
+            "中译英默写优先匹配拼写相近干扰项，答错后可对照逐字差异并标记错因",
+            "可在「设置 → 语音与发音源」挑选发音源，或通过 Wi-Fi 提前缓存词单发音"
         )
     ),
     TutorialStep(
@@ -79,9 +79,9 @@ private val tutorialSteps = listOf(
         icon = Glyphs.Audio,
         secondaryIcon = Glyphs.Download,
         highlights = listOf(
-            "在「设置 → 真题听力离线缓存」可按套下载 14 套去重原声，弱网秒播",
-            "「听说读写」提交的阅读与听力答错题自动汇总至全局「错题本」",
-            "交卷后自动保存估分与答案，支持三档实时降噪与逐句精听"
+            "真题听力支持 A–B 区间复读、快跳 10 秒、倍速与三档实时降噪",
+            "可在设置仅 Wi-Fi 按套下载 14 套去重原声，落盘前自动校验可解码性",
+            "「听说读写」提交的阅读与听力答错题自动汇总至全局「错题本」"
         )
     ),
     TutorialStep(
@@ -91,8 +91,8 @@ private val tutorialSteps = listOf(
         icon = Glyphs.SparkPick,
         secondaryIcon = Glyphs.Pencil,
         highlights = listOf(
-            "内置 9 家服务商预设，支持联网拉取模型列表与自定义模型备注",
-            "可按需开关评分标准、范文、原文与误选段落，发送前支持手动微调",
+            "内置 9 家服务商预设，支持联网拉取模型目录、增删模型与自定义备注",
+            "按服务商与模型能力自动适配采样和思考参数，设置页透明显示实际请求值",
             "密钥仅保存在手机本地，绝不写入任何导出备份文件"
         )
     ),

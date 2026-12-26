@@ -59,11 +59,13 @@ internal fun WordAudioPanel(state: StudyState, accent: Accent, speech: EnglishSp
         else state.round.plannedWords()
         wordAudioList(items.map { it.english })
     }
-    key(accent, source, mistakes, words, diag.onlineEnabled) {
+    key(accent, source, mistakes, words, diag.onlineEnabled, diag.cacheClearedEpoch) {
         var ready by remember { mutableIntStateOf(-1) }
         var message by remember { mutableStateOf("") }
         var running by remember { mutableStateOf(false) }
         var confirm by remember { mutableStateOf(false) }
+        val systemHasAccent = diag.ttsReady && !diag.ttsFailed &&
+            ((accent == Accent.US && diag.usAvailable) || (accent == Accent.UK && diag.ukAvailable))
         LaunchedEffect(diag.onlineCacheCount, running) {
             if (!running) ready = speech.cachedWordCount(words, accent, source)
         }
@@ -106,10 +108,22 @@ internal fun WordAudioPanel(state: StudyState, accent: Accent, speech: EnglishSp
             Text(status, color = Muted, fontSize = 13.sp, modifier = Modifier.testTag("wordAudioStatus"))
             if (words.isNotEmpty()) {
                 LinearProgressIndicator(
-                    progress = { ready.coerceAtLeast(0).toFloat() / words.size },
-                    modifier = Modifier.fillMaxWidth().height(6.dp), color = AccentColor, trackColor = Track
+                    progress = { (ready.coerceAtLeast(0).toFloat() / words.size).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                    color = AccentColor,
+                    trackColor = Track,
+                    gapSize = 0.dp,
+                    drawStopIndicator = {}
                 )
-                if (mistakes && state.mistakes.size > 100) Text("优先准备最近加入的 100 个生词。", fontSize = 12.sp, color = Muted)
+                if (systemHasAccent) {
+                    Text(
+                        "当前系统已自带${accent.label}，默认优先使用系统语音；离线缓存会在系统语音不可用时生效。",
+                        fontSize = 12.sp,
+                        color = Muted,
+                        lineHeight = 17.sp
+                    )
+                }
+                if (mistakes && state.mistakes.size > 100) Text("优先准备高频错词及排在前列的 100 个生词。", fontSize = 12.sp, color = Muted)
                 if (message.isNotEmpty()) Text(message, color = AccentColor, fontSize = 13.sp, lineHeight = 18.sp)
                 if (!diag.onlineEnabled && ready < words.size) {
                     Text("新增缓存需开启上方联网发音。已存的发音仍可离线使用。", color = Muted, fontSize = 13.sp)

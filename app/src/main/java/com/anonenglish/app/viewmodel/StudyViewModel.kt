@@ -315,7 +315,10 @@ class StudyViewModel(private val repository: StudyRepository) : ViewModel() {
         }
     }
 
-    fun deleteExamAttempt(id: Long) = save { repository.deleteExamAttempt(id) }
+    fun deleteExamAttempt(id: Long) = save {
+        repository.deleteExamAttempt(id)
+        plan.value = plan.value.copy(revision = plan.value.revision + 1)
+    }
 
     fun drillMiss(id: Long) = save { repository.recordDrillMiss(id) }
 

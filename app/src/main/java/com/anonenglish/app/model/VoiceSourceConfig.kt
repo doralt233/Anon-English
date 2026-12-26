@@ -66,9 +66,8 @@ data class VoiceSourceConfig(
     val customSources: List<CustomVoiceSource> = emptyList()
 ) {
     fun allSources(): List<VoiceSourceOption> {
-        val builtInIds = builtInVoiceSources.map { it.id }.toSet()
         val customs = customSources
-            .filter { it.id.isNotBlank() && it.id !in builtInIds && validateVoiceUrlTemplate(it.usUrlTemplate) }
+            .filter { it.valid() }
             .distinctBy { it.id }
             .map {
                 VoiceSourceOption(

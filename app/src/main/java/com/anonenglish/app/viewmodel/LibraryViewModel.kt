@@ -41,26 +41,47 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             awaitClose { skillDraftPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
         }.conflate()
         return combine(changes, drafts) { _, exams ->
-            val pool = repository.examPapers(level).associateBy { it.id }
+            val allPapers = repository.examPapers(level)
+            val pool = allPapers.associateBy { it.id }
+            val listeningRepByAudio = allPapers.distinctBy { it.listening.audioUrl.ifBlank { it.id } }
+                .associateBy { it.listening.audioUrl.ifBlank { it.id } }
             val prefs = SkillDrafts.exportAll(skillDraftPrefs)
-            val skills = prefs.keys.asSequence()
-                .filter { it.startsWith("${level.name}/") && "/answers/" in it }
-                .mapNotNull { path ->
+            val skills = prefs.entries.asSequence()
+                .filter { (path, _) -> path.startsWith("${level.name}/") && "/answers/" in path }
+                .mapNotNull { (path, rawAnswers) ->
                     val kind = path.substringAfter('/').substringBefore('/')
                     val key = path.substringAfter("/answers/")
-                    val p = pool[key.substringBefore('#')] ?: return@mapNotNull null
-                    val index = key.substringAfter('#', "").toIntOrNull()
                     val reading = kind == "reading"
-                    val qs = if (reading) p.careful.getOrNull(index ?: -1)?.questions
-                        ?: return@mapNotNull null else p.listening.allQuestions
-                    val count = SkillDrafts(skillDraftPrefs, level.name, kind).read(key, qs).size
+                    val parsedAnswers = runCatching { json.decodeFromString<Map<Int, String>>(rawAnswers) }.getOrNull()
+                        ?: return@mapNotNull null
+                    val (targetKey, p, index, qs) = if (reading) {
+                        val paper = pool[key.substringBefore('#')] ?: return@mapNotNull null
+                        val idx = key.substringAfter('#', "").toIntOrNull() ?: return@mapNotNull null
+                        val passageQs = paper.careful.getOrNull(idx)?.questions ?: return@mapNotNull null
+                        Quadruple(key, paper, idx, passageQs)
+                    } else {
+                        if ('#' in key) return@mapNotNull null
+                        val rawPaper = pool[key] ?: return@mapNotNull null
+                        val rep = listeningRepByAudio[rawPaper.listening.audioUrl.ifBlank { rawPaper.id }]
+                            ?: return@mapNotNull null
+                        Quadruple(rep.id, rep, null, rep.listening.allQuestions)
+                    }
+                    val count = parsedAnswers.count { (no, value) ->
+                        qs.any { it.no == no && it.options.any { option -> option.key == value } }
+                    }
                     if (count == 0) return@mapNotNull null
                     val stamp = prefs[path.replace("/answers/", "/updated/")]?.toLongOrNull()
                         ?: if (prefs["${level.name}/$kind/recent"] == key) 1L else 0L
                     val title = if (reading) "精读第 ${index!! + 1} 篇" else "真题精听"
-                    RecentPractice("$kind/$key", title, "${p.shortPeriod} 第${p.setNo}套 · 已答 $count/${qs.size}", stamp)
+                    RecentPractice("$kind/$targetKey", title, "${p.shortPeriod} 第${p.setNo}套 · 已答 $count/${qs.size}", stamp)
                 }.maxByOrNull { it.updated }
-            val timed = exams.filter { it.paperId in pool }.maxByOrNull { it.updated }?.let { exam ->
+            val timed = exams.filter { exam ->
+                if (exam.paperId !in pool) return@filter false
+                val snap = runCatching { json.decodeFromString<ExamAnswersSnapshot>(exam.content) }.getOrNull()
+                    ?: return@filter false
+                snap.objective.values.any { it.isNotBlank() } ||
+                    snap.writingDraft.isNotBlank() || snap.translationDraft.isNotBlank()
+            }.maxByOrNull { it.updated }?.let { exam ->
                 val paper = pool.getValue(exam.paperId)
                 val mode = ExamMode.fromName(exam.mode)
                 val minutes = (mode.durationSec - exam.elapsed).coerceAtLeast(0)
@@ -198,16 +219,24 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 if (pref.voiceSourceId != null || pref.voiceAutoFallback != null || pref.customVoiceSources.isNotEmpty()) {
                     val store = VoiceSourceStore(voicePrefs)
                     val curVoice = store.load()
+                    val portableBackupSources = if (options.includeServiceAddresses) {
+                        pref.customVoiceSources.filter { it.portable() }
+                    } else emptyList()
+                    val preferredBackup = portableBackupSources.firstOrNull { it.id == pref.voiceSourceId }
+                    val mergedSources = if (options.includeServiceAddresses) {
+                        (listOfNotNull(preferredBackup) + curVoice.customSources + portableBackupSources)
+                            .distinctBy { it.id }.take(MAX_CUSTOM_VOICE_SOURCES)
+                    } else curVoice.customSources
+                    val mergedSelectedId = pref.voiceSourceId?.takeIf { id ->
+                        builtInVoiceSources.any { it.id == id } || mergedSources.any { it.id == id }
+                    } ?: curVoice.selectedSourceId.takeIf { id ->
+                        builtInVoiceSources.any { it.id == id } || mergedSources.any { it.id == id }
+                    } ?: builtInVoiceSources.first().id
                     store.save(
                         VoiceSourceConfig(
-                            selectedSourceId = pref.voiceSourceId?.takeIf { id ->
-                                builtInVoiceSources.any { it.id == id } || (options.includeServiceAddresses &&
-                                    pref.customVoiceSources.any { it.id == id && it.portable() })
-                            } ?: curVoice.selectedSourceId,
+                            selectedSourceId = mergedSelectedId,
                             autoFallback = pref.voiceAutoFallback ?: curVoice.autoFallback,
-                            customSources = if (options.includeServiceAddresses)
-                                (curVoice.customSources + pref.customVoiceSources.filter { it.portable() })
-                                    .distinctBy { it.id }.take(MAX_CUSTOM_VOICE_SOURCES) else curVoice.customSources
+                            customSources = mergedSources
                         )
                     )
                 }
@@ -334,3 +363,5 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
     private companion object { const val MAX_SIZE = 24 * 1024 * 1024 }
 }
+
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

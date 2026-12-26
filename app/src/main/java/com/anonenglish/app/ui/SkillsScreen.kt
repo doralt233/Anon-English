@@ -262,11 +262,12 @@ fun SkillsScreen(
     onSaveSkillAttempt: (ExamAttemptEntity, (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
     openReview: () -> Unit = {},
     requestedSkill: String? = null,
+    requestedToken: Int = 0,
     handled: () -> Unit = {}
 ) {
     val requestedMode = if (requestedSkill?.startsWith("listening/") == true) 1 else 0
     var mode by rememberSaveable { mutableIntStateOf(requestedMode) }
-    LaunchedEffect(requestedSkill) {
+    LaunchedEffect(requestedSkill, requestedToken) {
         if (requestedSkill != null) mode = requestedMode
     }
     var papers by remember(state.level) { mutableStateOf<List<ExamPaper>?>(null) }
@@ -322,6 +323,7 @@ fun SkillsScreen(
             Segment(listOf("阅读精读", "听力精听", "入门示例"), mode) {
                 if (mode != it) {
                     player.stop()
+                    if (requestedSkill != null) handled()
                     mode = it
                 }
             }
@@ -346,6 +348,7 @@ fun SkillsScreen(
                 onResetRandom = onResetReadingRandom,
                 onSaveSkillAttempt = onSaveSkillAttempt,
                 requestedKey = requestedSkill?.takeIf { mode == requestedMode }?.substringAfter('/'),
+                requestedToken = requestedToken,
                 handled = handled,
                 openReview = openReview
             )
@@ -359,6 +362,7 @@ fun SkillsScreen(
                 onResetRandom = onResetListeningRandom,
                 onSaveSkillAttempt = onSaveSkillAttempt,
                 requestedKey = requestedSkill?.takeIf { mode == requestedMode }?.substringAfter('/'),
+                requestedToken = requestedToken,
                 handled = handled,
                 openReview = openReview
             )
@@ -444,6 +448,7 @@ private fun RealReadingSkillTab(
     onResetRandom: () -> Unit,
     onSaveSkillAttempt: (ExamAttemptEntity, (Boolean) -> Unit) -> Unit,
     requestedKey: String?,
+    requestedToken: Int,
     handled: () -> Unit,
     openReview: () -> Unit
 ) {
@@ -452,6 +457,7 @@ private fun RealReadingSkillTab(
         return
     }
     if (passages.isEmpty()) {
+        if (requestedKey != null) LaunchedEffect(requestedKey, requestedToken) { handled() }
         Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
             Text("当前暂无真题阅读材料。", color = Muted)
         }
@@ -497,7 +503,7 @@ private fun RealReadingSkillTab(
         entry.passage.passage.split(Regex("\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
     }
 
-    LaunchedEffect(requestedKey, entry.key) {
+    LaunchedEffect(requestedKey, requestedToken, entry.key) {
         if (requestedKey == null) return@LaunchedEffect
         val idx = passages.indexOfFirst { it.key == requestedKey }
         if (idx >= 0 && idx != safeIdx) { selectedIdx = idx; return@LaunchedEffect }
@@ -779,6 +785,7 @@ private fun RealListeningSkillTab(
     onResetRandom: () -> Unit,
     onSaveSkillAttempt: (ExamAttemptEntity, (Boolean) -> Unit) -> Unit,
     requestedKey: String?,
+    requestedToken: Int,
     handled: () -> Unit,
     openReview: () -> Unit
 ) {
@@ -787,6 +794,7 @@ private fun RealListeningSkillTab(
         return
     }
     if (listeningPapers.isEmpty()) {
+        if (requestedKey != null) LaunchedEffect(requestedKey, requestedToken) { handled() }
         Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
             Text("当前暂无真题听力材料。", color = Muted)
         }
@@ -844,7 +852,7 @@ private fun RealListeningSkillTab(
     val paperDone = paper.id in state.completedListeningIds
     val url = paper.listening.audioUrl
 
-    LaunchedEffect(requestedKey, paper.id) {
+    LaunchedEffect(requestedKey, requestedToken, paper.id) {
         if (requestedKey == null) return@LaunchedEffect
         val idx = listeningPapers.indexOfFirst { it.id == requestedKey }
         if (idx >= 0 && idx != safeIdx) { selectedIdx = idx; return@LaunchedEffect }
@@ -905,7 +913,11 @@ private fun RealListeningSkillTab(
                             )
                         }
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             FilterChip(
                                 selected = onlyWrong,
                                 onClick = withFeedback { onlyWrong = !onlyWrong },
@@ -913,6 +925,8 @@ private fun RealListeningSkillTab(
                             )
                             OutlinedButton(
                                 onClick = withFeedback {
+                                    audioPlayer.pause()
+                                    audioPlayer.clearLoop()
                                     updateAnswers(emptyMap())
                                     submitted = false
                                     countedAsDone = false
@@ -1405,8 +1419,13 @@ private fun SkillListeningAudioCard(audioPlayer: ExamAudioPlayer, url: String) {
                 Text(label, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 Text("$position / $duration", color = Muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1)
                 if (audio.durationMs > 0) {
-                    LinearProgressIndicator(progress = { audio.positionMs.toFloat() / audio.durationMs },
-                        modifier = Modifier.fillMaxWidth().height(3.dp), trackColor = SoftAccent)
+                    LinearProgressIndicator(
+                        progress = { (audio.positionMs.toFloat() / audio.durationMs).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                        trackColor = SoftAccent,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {}
+                    )
                 }
             }
             Box {

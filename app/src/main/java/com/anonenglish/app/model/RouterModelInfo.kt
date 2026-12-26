@@ -20,12 +20,21 @@ internal fun AiConfig.currentRouterInfo(): RouterModelInfo? =
 /** Keep the full directory only in the picker. Persist the models the user can return to. */
 internal fun AiConfig.routerModelsToSave(): Map<String, RouterModelInfo> {
     if (openRouterModels.isEmpty()) return emptyMap()
+    val routerProviderIds = buildSet {
+        add("openrouter")
+        customProviders.forEach { cp ->
+            if (providerIdForEndpoint(cp.baseUrl) == "openrouter") add(cp.id)
+        }
+    }
     val ids = buildSet {
         if (providerIdForEndpoint(baseUrl) == "openrouter") add(model.trim().lowercase())
-        savedProviders["openrouter"]?.let { add(it.model.trim().lowercase()) }
         aiProviderPresets.first { it.id == "openrouter" }.models.forEach { add(it.id.lowercase()) }
-        customModels["openrouter"].orEmpty().forEach { add(it.id.trim().lowercase()) }
-        modelOverrides.keys.filter { it.startsWith("openrouter::") }.forEach { add(it.substringAfter("::")) }
+        for (pid in routerProviderIds) {
+            savedProviders[pid]?.let { add(it.model.trim().lowercase()) }
+            customModels[pid].orEmpty().forEach { add(it.id.trim().lowercase()) }
+            val prefix = pid.lowercase() + "::"
+            modelOverrides.keys.filter { it.startsWith(prefix) }.forEach { add(it.substringAfter("::")) }
+        }
     }
     return openRouterModels.filterKeys { it in ids }
 }
@@ -37,11 +46,12 @@ internal fun AiRequestPolicy.withRouterInfo(
     // A router may filter additional fields. It never relaxes known restrictions on a model.
     val directoryLimit = info.maxOutputTokens?.takeIf { it > 0 }
     val limit = if (directoryLimit == null) maxOutputTokens else limitTokens(directoryLimit)
+    val routedId = modelId.trim().lowercase().substringBefore(':').removePrefix("~")
     val control = when {
         info.reasoning == false && thinking !is ThinkingControl.AlwaysOn -> ThinkingControl.Default
         info.reasoning != true || thinking != ThinkingControl.Default -> thinking
         // The router decides which model responds. Discovery must not force reasoning onto that route.
-        modelId.startsWith("openrouter/") || modelId.startsWith("openai/gpt-") || kimiFamily(modelId) != null -> thinking
+        routedId.startsWith("openrouter/") || routedId.startsWith("openai/gpt-") || kimiFamily(modelId) != null -> thinking
         mode == AiReasoningMode.LOW || mode == AiReasoningMode.HIGH ->
             ThinkingControl.Effort(if (mode == AiReasoningMode.HIGH) "high" else "low", ThinkingControl.Effort.Format.ROUTER)
         else -> thinking

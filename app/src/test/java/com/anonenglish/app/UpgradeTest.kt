@@ -616,4 +616,30 @@ class UpgradeTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test fun malformedSkillDraftsIncludedDoesNotBreakCoreBackupAndOrphanPartsAreCleaned() = runBlocking {
+        val vm = LibraryViewModel(app)
+        val archive = vm.buildArchive(BackupOptions())
+        val baseJson = Json.encodeToString(archive)
+        val corrupted = baseJson.replace("\"skillDraftsIncluded\":true", "\"skillDraftsIncluded\":\"bad\"")
+            .replace("\"skillDrafts\":{}", "\"skillDrafts\":null")
+        val decoded = decodeBackup(corrupted)
+        assertTrue("听说读写草稿" in decoded.skipped)
+        assertEquals(archive.format, decoded.archive.format)
+
+        assertFalse(SkillDrafts.isValidEntry("CET4/reading/answers/cet4-202506-1#0", "{}"))
+        assertFalse(SkillDrafts.isValidEntry("CET4/listening/answers/cet4-202506-1#0", """{"1":"A"}"""))
+        assertTrue(SkillDrafts.isValidEntry("CET4/listening/answers/cet4-202506-1", """{"1":"A"}"""))
+
+        val tmpDir = java.nio.file.Files.createTempDirectory("orphan-part-test").toFile()
+        try {
+            val orphan = java.io.File(tmpDir, "cet_stale.mp312345.part").apply { writeBytes(ByteArray(128)) }
+            assertTrue(orphan.exists())
+            val mgr = ListeningAudioCacheManager(app, cacheRoot = tmpDir)
+            mgr.ensureCatalogLoaded(papers, emptyList())
+            assertFalse(orphan.exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

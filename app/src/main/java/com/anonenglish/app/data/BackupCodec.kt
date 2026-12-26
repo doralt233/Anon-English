@@ -41,29 +41,37 @@ internal fun decodeBackup(payload: String): DecodedBackup {
             archive = block().also { it.validate() }
         } catch (_: IllegalArgumentException) {
             skipped += name
+        } catch (_: IllegalStateException) {
+            skipped += name
         }
     }
     optionalSection("听说读写草稿") {
         archive.copy(
-            skillDrafts = raw["skillDrafts"]?.let { json.decodeFromJsonElement<Map<String, String>>(it) }.orEmpty(),
-            skillDraftsIncluded = raw["skillDraftsIncluded"]?.jsonPrimitive?.boolean ?: false
+            skillDrafts = raw["skillDrafts"]?.takeUnless { it is JsonNull }
+                ?.let { json.decodeFromJsonElement<Map<String, String>>(it) }.orEmpty(),
+            skillDraftsIncluded = raw["skillDraftsIncluded"]?.takeUnless { it is JsonNull }
+                ?.let { json.decodeFromJsonElement<Boolean>(it) } ?: false
         )
     }
     raw["preferencesBackup"]?.takeUnless { it is JsonNull }?.let { section ->
+        var filteredVoice = false
         optionalSection("界面与语音偏好") {
             val prefs = json.decodeFromJsonElement<PreferencesBackup>(section)
             val sources = prefs.customVoiceSources.filter { it.portable() }
-            if (sources.size != prefs.customVoiceSources.size) skipped += "非常规发音地址"
+            filteredVoice = sources.size != prefs.customVoiceSources.size
             archive.copy(preferencesBackup = prefs.copy(customVoiceSources = sources))
         }
+        if (filteredVoice && "界面与语音偏好" !in skipped) skipped += "非常规发音地址"
     }
     raw["aiNonSecretBackup"]?.takeUnless { it is JsonNull }?.let { section ->
+        var filteredAi = false
         optionalSection("AI 设置") {
             val ai = json.decodeFromJsonElement<AiNonSecretBackup>(section)
             val providers = ai.customProviders.filter { portableAddress(it.baseUrl) }
-            if (providers.size != ai.customProviders.size) skipped += "非常规 AI 地址"
+            filteredAi = providers.size != ai.customProviders.size
             archive.copy(aiNonSecretBackup = ai.copy(customProviders = providers))
         }
+        if (filteredAi && "AI 设置" !in skipped) skipped += "非常规 AI 地址"
     }
     return DecodedBackup(archive, skipped)
 }
