@@ -20,6 +20,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -60,9 +63,6 @@ private data class ModelEditorRequest(
 private const val ZHIPU_PAYG_URL = "https://open.bigmodel.cn/api/paas/v4/"
 private const val ZHIPU_CODING_URL = "https://open.bigmodel.cn/api/coding/paas/v4/"
 
-private fun stripSiliconPro(modelId: String): String =
-    if (modelId.startsWith("Pro/", ignoreCase = true)) modelId.substring(4) else modelId
-
 private fun matchedProvider(config: AiConfig): AiProviderPreset = config.matchedProviderPreset()
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -74,9 +74,9 @@ fun AiSettingsScreen(
 ) {
     val scope = rememberCoroutineScope()
     var draft by remember(aiConfig) { mutableStateOf(aiConfig) }
+    val requestPlan = remember(draft) { draft.requestPlan() }
     var activeProviderId by remember(aiConfig) { mutableStateOf(matchedProvider(aiConfig).id) }
     var tierFilter by remember(activeProviderId) { mutableStateOf(ModelTierFilter.ALL) }
-    var siliconPro by remember(aiConfig) { mutableStateOf(aiConfig.model.trim().startsWith("Pro/", ignoreCase = true)) }
     val allProviders = remember(draft.customProviders, draft.customModels, draft.hiddenModels) { draft.allProviderPresets() }
     val activeProvider = remember(activeProviderId, allProviders) {
         allProviders.firstOrNull { it.id == activeProviderId } ?: allProviders.first()
@@ -87,13 +87,20 @@ fun AiSettingsScreen(
     val hasBothTiers = remember(activeProvider) {
         activeProvider.models.any { it.badge.isNotBlank() } && activeProvider.models.any { it.badge.isBlank() }
     }
-    val visibleModels = remember(activeProvider, tierFilter, hasBothTiers) {
+    var modelFilter by remember(activeProvider.id, tierFilter) { mutableStateOf("") }
+    val tierModels = remember(activeProvider, tierFilter, hasBothTiers) {
         if (!hasBothTiers || tierFilter == ModelTierFilter.ALL) activeProvider.models
         else if (tierFilter == ModelTierFilter.FREE) activeProvider.models.filter { it.badge.isNotBlank() }
         else activeProvider.models.filter { it.badge.isBlank() }
     }
-    fun formatModelId(option: AiModelOption): String =
-        if (activeProvider.id == "siliconflow" && option.badge.isBlank() && siliconPro) "Pro/${option.id}" else option.id
+    val searchable = tierModels.size > 6
+    val visibleModels = remember(tierModels, modelFilter) {
+        val term = modelFilter.trim()
+        if (!searchable || term.isEmpty()) tierModels else tierModels.filter {
+            it.id.contains(term, ignoreCase = true) || it.label.contains(term, ignoreCase = true) ||
+                it.note.contains(term, ignoreCase = true)
+        }
+    }
     var revealKey by remember(draft.baseUrl) { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var testSuccess by remember { mutableStateOf<Boolean?>(null) }
@@ -142,6 +149,14 @@ fun AiSettingsScreen(
             try {
                 val list = ChatWritingApi.from(queryConfig).fetchAvailableModels()
                 fetchedModels = list
+                if (providerIdForEndpoint(queryConfig.baseUrl) == "openrouter" &&
+                    effectiveBaseUrlForActive().trimEnd('/') == targetUrl.trimEnd('/')
+                ) {
+                    val capabilities = list.mapNotNull { model ->
+                        model.routerInfo?.let { model.id.lowercase() to it }
+                    }.toMap()
+                    if (capabilities.isNotEmpty()) draft = draft.copy(openRouterModels = capabilities)
+                }
                 fetchModelsError = null
             } catch (e: CancellationException) {
                 throw e
@@ -255,13 +270,12 @@ fun AiSettingsScreen(
                                 tierFilter = ModelTierFilter.ALL
                                 testMessage = null
                                 val switched = draft.switchToProvider(preset)
-                                siliconPro = switched.model.trim().startsWith("Pro/", ignoreCase = true)
                                 draft = switched
                             },
                             border = null,
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = AccentColor,
-                                selectedLabelColor = Color.White,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                                 containerColor = Track,
                                 labelColor = Muted
                             ),
@@ -327,7 +341,7 @@ fun AiSettingsScreen(
                                         ModelTierFilter.FREE -> activeProvider.models.filter { it.badge.isNotBlank() }
                                         ModelTierFilter.PAID -> activeProvider.models.filter { it.badge.isBlank() }
                                     }
-                                    val currentRaw = stripSiliconPro(draft.model.trim())
+                                    val currentRaw = draft.model.trim()
                                     val curOpt = filtered.firstOrNull { it.id.equals(currentRaw, ignoreCase = true) }
                                     val targetOpt = curOpt ?: filtered.firstOrNull()
                                     if (targetOpt != null) {
@@ -337,11 +351,7 @@ fun AiSettingsScreen(
                                             draft.baseUrl.ifBlank { activeProvider.defaultBaseUrl }
                                         }
                                         draft = draft.withEndpoint(nextBase).copy(
-                                            model = if (activeProvider.id == "siliconflow" && targetOpt.badge.isBlank() && siliconPro) {
-                                                "Pro/${targetOpt.id}"
-                                            } else {
-                                                targetOpt.id
-                                            }
+                                            model = targetOpt.id
                                         )
                                     }
                                 },
@@ -381,38 +391,15 @@ fun AiSettingsScreen(
                                     )
                                 }
                             }
-                            "siliconflow" -> {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(top = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("付费通道", fontSize = 11.sp, color = Muted)
-                                    FilterChip(
-                                        selected = !siliconPro,
-                                        onClick = withFeedback {
-                                            siliconPro = false
-                                            draft = draft.copy(model = stripSiliconPro(draft.model.trim()))
-                                        },
-                                        border = null,
-                                        label = { Text("标准按量", fontSize = 11.sp) }
-                                    )
-                                    FilterChip(
-                                        selected = siliconPro,
-                                        onClick = withFeedback {
-                                            siliconPro = true
-                                            val raw = stripSiliconPro(draft.model.trim())
-                                            val isPaid = activeProvider.models.any { it.id.equals(raw, ignoreCase = true) && it.badge.isBlank() }
-                                            if (isPaid) draft = draft.copy(model = "Pro/$raw")
-                                        },
-                                        border = null,
-                                        label = { Text("Pro 加速前缀", fontSize = 11.sp) }
-                                    )
-                                }
-                            }
+                            "siliconflow" -> Text(
+                                "按模型列表中的完整 ID 调用。如需 Pro 版本，请从联网列表选择对应型号。",
+                                color = Muted,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp
+                            )
                             "gemini" -> {
                                 Text(
-                                    "提示：Google Gemini 免费与付费共用同一接口地址，API Key 绑卡后自动升级付费档并解锁 Carbon / Neon。",
+                                    "Gemini 的可用模型和额度取决于账号、地区与项目计费状态。",
                                     color = Muted,
                                     fontSize = 11.sp,
                                     lineHeight = 16.sp,
@@ -446,7 +433,7 @@ fun AiSettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        "${activeProvider.name} 可选模型",
+                        if (activeProvider.id == "qwen") "阿里云百炼可选模型" else "${activeProvider.name} 可选模型",
                         fontSize = 12.sp,
                         color = Muted,
                         fontWeight = FontWeight.Medium,
@@ -484,16 +471,48 @@ fun AiSettingsScreen(
                         Text("恢复默认列表", fontSize = 12.sp)
                     }
                 }
+                if (searchable) {
+                    OutlinedTextField(
+                        value = modelFilter,
+                        onValueChange = { modelFilter = it },
+                        singleLine = true,
+                        placeholder = { Text("搜索名称或模型 ID", fontSize = 14.sp) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).testTag("modelListSearch"),
+                        trailingIcon = {
+                            if (modelFilter.isNotEmpty()) {
+                                TextButton(onClick = { modelFilter = "" }) { Text("清空") }
+                            } else if (tierModels.any { kimiFamily(it.id) != null }) {
+                                TextButton(onClick = withFeedback { modelFilter = "Kimi" },
+                                    modifier = Modifier.testTag("filterKimi")) { Text("Kimi") }
+                            }
+                        }
+                    )
+                }
+                val adaptation = requestPlan.notice ?: if (kimiFamily(draft.model) != null) {
+                    requestPlan.policy.summary(requestPlan.preferred.reasoningMode)
+                } else null
+                adaptation?.let { notice ->
+                    Text(
+                        "自动适配 · $notice", color = AccentColor, fontSize = 13.sp, lineHeight = 19.sp,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                            .background(SoftAccent, RoundedCornerShape(12.dp)).padding(12.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite }.testTag("modelSelectionNotice")
+                    )
+                }
                 if (visibleModels.isEmpty()) {
-                    Text("当前接口还没有模型预设，可点右上角「联网拉取」或「+ 添加模型」，或在下方手动输入模型 ID。", color = Muted, fontSize = 12.sp)
+                    Text(
+                        if (tierModels.isNotEmpty()) "没有匹配的模型。试试清空搜索或切换计费档位。"
+                        else "暂无模型。可以联网拉取、添加模型，或在下方输入模型 ID。",
+                        color = Muted, fontSize = 12.sp
+                    )
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     visibleModels.chunked(2).forEach { pair ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             pair.forEach { option ->
-                                val targetId = formatModelId(option)
-                                val selected = draft.model.trim().equals(targetId, ignoreCase = true) ||
-                                    stripSiliconPro(draft.model.trim()).equals(option.id, ignoreCase = true)
+                                val targetId = option.id
+                                val selected = draft.model.trim().equals(targetId, ignoreCase = true)
                                 val customModel = draft.isCustomModel(activeProvider.id, option.id)
                                 Column(
                                     Modifier
@@ -567,8 +586,9 @@ fun AiSettingsScreen(
                                             targetId,
                                             Modifier.weight(1f),
                                             fontSize = 11.sp,
-                                            color = Muted.copy(alpha = 0.8f),
-                                            maxLines = 1,
+                                            color = Muted,
+                                            lineHeight = 15.sp,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         if (hasOverride) {
@@ -713,7 +733,7 @@ fun AiSettingsScreen(
                 Spacer(Modifier.height(10.dp))
                 val typedModel = draft.model.trim()
                 val alreadyInActiveList = typedModel.isNotEmpty() && activeProvider.models.any {
-                    it.id.equals(typedModel, ignoreCase = true) || stripSiliconPro(typedModel).equals(it.id, ignoreCase = true)
+                    it.id.equals(typedModel, ignoreCase = true)
                 }
                 OutlinedTextField(
                     value = draft.model,
@@ -826,9 +846,7 @@ fun AiSettingsScreen(
                     draft.modelOverrideFor(activeProvider.id, activeModelId)
                 }
                 val hasActiveOverride = !activeModelOv.isEmpty
-                val effectiveNow = remember(draft, activeProvider.id, activeModelId) {
-                    draft.effectiveParamsFor(draft.baseUrl, activeModelId)
-                }
+                val effectiveNow = requestPlan.preferred
                 val canEditPerModel = editPerModel && activeModelId.isNotEmpty()
                 fun updateActiveOverride(transform: (ModelParamOverride) -> ModelParamOverride) {
                     if (activeModelId.isBlank()) return
@@ -845,7 +863,7 @@ fun AiSettingsScreen(
                     }
                 }
                 Text(
-                    "可为每个模型单独自定义思考模式、温度、Top-P、最大输出 tokens 与自动续写；未单独修改的项目自动沿用全局默认。",
+                    "单独设置优先于全局默认。切换模型时会保留偏好，自动跳过不支持的参数。",
                     color = Muted,
                     fontSize = 12.sp,
                     lineHeight = 17.sp
@@ -859,7 +877,7 @@ fun AiSettingsScreen(
                         border = null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AccentColor,
-                            selectedLabelColor = Color.White,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                             containerColor = Track,
                             labelColor = Muted
                         ),
@@ -880,7 +898,7 @@ fun AiSettingsScreen(
                         border = null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AccentColor,
-                            selectedLabelColor = Color.White,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                             containerColor = Track,
                             labelColor = Muted
                         ),
@@ -888,16 +906,29 @@ fun AiSettingsScreen(
                         label = { Text("全局默认", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                     )
                 }
-                if (canEditPerModel) {
-                    val tempDesc = effectiveNow.temperature?.let { "T=${"%.2f".format(it).trimEnd('0').trimEnd('.')}" } ?: "T=默认"
-                    val topPDesc = effectiveNow.topP?.let { "P=${"%.2f".format(it).trimEnd('0').trimEnd('.')}" } ?: "P=默认"
-                    Text(
-                        "当前生效：${effectiveNow.reasoningMode.label} · $tempDesc · $topPDesc · 精讲 ${effectiveNow.explainMaxTokens} / 批改 ${effectiveNow.gradeMaxTokens}",
-                        color = AccentColor,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
+                val policy = requestPlan.policy
+                if (activeModelId.isNotEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 6.dp).background(SoftAccent, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("当前模型实际参数", color = AccentColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        requestPlan.notice?.let { notice ->
+                            Text(notice, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, lineHeight = 20.sp,
+                                modifier = Modifier.testTag("modelAdjustmentNotice"))
+                        }
+                        Text(
+                            policy.summary(effectiveNow.reasoningMode),
+                            color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, lineHeight = 19.sp,
+                            modifier = Modifier.testTag("modelEffectiveSettings")
+                        )
+                        Text(
+                            "精讲 ${policy.limitTokens(effectiveNow.explainMaxTokens)} · 批改 ${policy.limitTokens(effectiveNow.gradeMaxTokens)} tokens" +
+                                if (policy.textOnly) " · 仅文字" else "",
+                            color = Muted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.testTag("modelEffectiveTokens")
+                        )
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 Text("思考模式", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -933,7 +964,7 @@ fun AiSettingsScreen(
                             border = null,
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = AccentColor,
-                                selectedLabelColor = Color.White,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                                 containerColor = Track,
                                 labelColor = Muted
                             ),
@@ -949,116 +980,24 @@ fun AiSettingsScreen(
                     lineHeight = 17.sp,
                     modifier = Modifier.padding(top = 2.dp)
                 )
-                HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Line)
-                val currentTemp = if (canEditPerModel) activeModelOv.temperature else draft.defaultTemperature
-                val currentTopP = if (canEditPerModel) activeModelOv.topP else draft.defaultTopP
-                var tempInput by remember(canEditPerModel, activeProvider.id, activeModelId, currentTemp) {
-                    mutableStateOf(currentTemp?.toString().orEmpty())
-                }
-                var topPInput by remember(canEditPerModel, activeProvider.id, activeModelId, currentTopP) {
-                    mutableStateOf(currentTopP?.toString().orEmpty())
-                }
-                Text("采样温度（Temperature，0.0–2.0；留空由服务商默认）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                FlowRow(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    temperaturePresetOptions.forEach { presetVal ->
-                        val selected = currentTemp == presetVal
-                        val label = when {
-                            presetVal == null && canEditPerModel -> "沿用全局"
-                            presetVal == null -> "默认不传"
-                            else -> presetVal.toString()
+                key(activeProvider.id, activeModelId, canEditPerModel) {
+                    if (!canEditPerModel || !policy.temperatureLocked) {
+                        SamplingField(
+                            "采样温度", "modelTempInput", temperaturePresetOptions, 0.0..2.0, canEditPerModel,
+                            if (canEditPerModel) activeModelOv.temperature else draft.defaultTemperature
+                        ) { value ->
+                            if (canEditPerModel) updateActiveOverride { it.copy(temperature = value) }
+                            else draft = draft.copy(defaultTemperature = value)
                         }
-                        FilterChip(
-                            selected = selected,
-                            onClick = withFeedback {
-                                tempInput = presetVal?.toString().orEmpty()
-                                if (canEditPerModel) updateActiveOverride { it.copy(temperature = presetVal) }
-                                else draft = draft.copy(defaultTemperature = presetVal)
-                            },
-                            border = null,
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = SoftAccent,
-                                selectedLabelColor = AccentColor,
-                                containerColor = Track,
-                                labelColor = Muted
-                            ),
-                            label = { Text(label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) }
-                        )
                     }
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = tempInput,
-                        onValueChange = { raw ->
-                            tempInput = raw
-                            val parsed = raw.trim().toDoubleOrNull()?.coerceIn(0.0, 2.0)
-                            if (raw.isBlank() || parsed != null) {
-                                if (canEditPerModel) updateActiveOverride { it.copy(temperature = parsed) }
-                                else draft = draft.copy(defaultTemperature = parsed)
-                            }
-                        },
-                        label = { Text("自定义 Temperature") },
-                        placeholder = { Text("留空=默认", color = Muted) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f).testTag("modelTempInput"),
-                        shape = RoundedCornerShape(12.dp),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
-                    )
-                    OutlinedTextField(
-                        value = topPInput,
-                        onValueChange = { raw ->
-                            topPInput = raw
-                            val parsed = raw.trim().toDoubleOrNull()?.coerceIn(0.05, 1.0)
-                            if (raw.isBlank() || parsed != null) {
-                                if (canEditPerModel) updateActiveOverride { it.copy(topP = parsed) }
-                                else draft = draft.copy(defaultTopP = parsed)
-                            }
-                        },
-                        label = { Text("自定义 Top-P") },
-                        placeholder = { Text("0.05–1.0", color = Muted) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f).testTag("modelTopPInput"),
-                        shape = RoundedCornerShape(12.dp),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Text("核采样快捷值（Top-P）", fontSize = 12.sp, color = Muted)
-                FlowRow(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    topPPresetOptions.forEach { presetVal ->
-                        val selected = currentTopP == presetVal
-                        val label = when {
-                            presetVal == null && canEditPerModel -> "沿用全局"
-                            presetVal == null -> "默认不传"
-                            else -> presetVal.toString()
+                    if (!canEditPerModel || !policy.topPLocked) {
+                        SamplingField(
+                            "核采样 Top P", "modelTopPInput", topPPresetOptions, 0.05..1.0, canEditPerModel,
+                            if (canEditPerModel) activeModelOv.topP else draft.defaultTopP
+                        ) { value ->
+                            if (canEditPerModel) updateActiveOverride { it.copy(topP = value) }
+                            else draft = draft.copy(defaultTopP = value)
                         }
-                        FilterChip(
-                            selected = selected,
-                            onClick = withFeedback {
-                                topPInput = presetVal?.toString().orEmpty()
-                                if (canEditPerModel) updateActiveOverride { it.copy(topP = presetVal) }
-                                else draft = draft.copy(defaultTopP = presetVal)
-                            },
-                            border = null,
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = SoftAccent,
-                                selectedLabelColor = AccentColor,
-                                containerColor = Track,
-                                labelColor = Muted
-                            ),
-                            label = { Text(label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) }
-                        )
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Line)
@@ -1174,12 +1113,16 @@ fun AiSettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(6.dp))
+                // A partial number such as "3" must stay editable while the user enters "32768".
+                val explainInvalid = explainTokenInput.isNotBlank() && explainTokenInput.trim().toIntOrNull()?.let { it in 512..16384 } != true
+                val gradeInvalid = gradeTokenInput.isNotBlank() && gradeTokenInput.trim().toIntOrNull()?.let { it in 1024..32768 } != true
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = explainTokenInput,
+                        isError = explainInvalid,
                         onValueChange = { raw ->
                             explainTokenInput = raw
-                            val parsed = raw.trim().toIntOrNull()?.coerceIn(512, 16384)
+                            val parsed = raw.trim().toIntOrNull()?.takeIf { it in 512..16384 }
                             if (canEditPerModel) {
                                 if (raw.isBlank() || parsed != null) updateActiveOverride { it.copy(explainMaxTokens = parsed) }
                             } else if (parsed != null) {
@@ -1190,15 +1133,16 @@ fun AiSettingsScreen(
                         placeholder = { Text(draft.explainMaxTokens.toString(), color = Muted) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).testTag("explainTokenInput"),
                         shape = RoundedCornerShape(12.dp),
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
                     )
                     OutlinedTextField(
                         value = gradeTokenInput,
+                        isError = gradeInvalid,
                         onValueChange = { raw ->
                             gradeTokenInput = raw
-                            val parsed = raw.trim().toIntOrNull()?.coerceIn(1024, 32768)
+                            val parsed = raw.trim().toIntOrNull()?.takeIf { it in 1024..32768 }
                             if (canEditPerModel) {
                                 if (raw.isBlank() || parsed != null) updateActiveOverride { it.copy(gradeMaxTokens = parsed) }
                             } else if (parsed != null) {
@@ -1209,10 +1153,13 @@ fun AiSettingsScreen(
                         placeholder = { Text(draft.gradeMaxTokens.toString(), color = Muted) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).testTag("gradeTokenInput"),
                         shape = RoundedCornerShape(12.dp),
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
                     )
+                }
+                if (explainInvalid || gradeInvalid) {
+                    Text("请输入标注范围内的整数。当前仍使用上次的有效设置。", color = DangerInk, fontSize = 12.sp)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Line)
                 if (canEditPerModel) {
@@ -1329,7 +1276,8 @@ fun AiSettingsScreen(
                 }
                 OutlinedTextField(
                     value = draft.customGradeInstruction,
-                    onValueChange = { draft = draft.copy(customGradeInstruction = it) },
+                    onValueChange = { draft = draft.copy(customGradeInstruction = it.take(AI_PROMPT_LIMIT)) },
+                    supportingText = { Text("${draft.customGradeInstruction.length} / $AI_PROMPT_LIMIT") },
                     placeholder = { Text("例如：请重点指出中式英语与时态错误，并用更温和的语气点评", color = Muted, fontSize = 12.sp) },
                     minLines = 2,
                     maxLines = 4,
@@ -1468,7 +1416,8 @@ fun AiSettingsScreen(
                 }
                 OutlinedTextField(
                     value = draft.customExplainInstruction,
-                    onValueChange = { draft = draft.copy(customExplainInstruction = it) },
+                    onValueChange = { draft = draft.copy(customExplainInstruction = it.take(AI_PROMPT_LIMIT)) },
+                    supportingText = { Text("${draft.customExplainInstruction.length} / $AI_PROMPT_LIMIT") },
                     placeholder = { Text("留空则使用内置精讲模板；可点右上角「载入默认模板」直接修改", color = Muted, fontSize = 12.sp) },
                     minLines = 2,
                     maxLines = 5,
@@ -1503,7 +1452,7 @@ fun AiSettingsScreen(
                 }
                 Button(
                     onClick = withFeedback {
-                        onSave(draft.sanitized())
+                        onSave(draft.sanitized().let { it.copy(openRouterModels = it.routerModelsToSave()) })
                         back()
                     },
                     shape = RoundedCornerShape(14.dp),
@@ -1550,11 +1499,14 @@ fun AiSettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("customProviderModel")
                     )
+                    if (draft.customProviders.size >= CUSTOM_PROVIDER_LIMIT) {
+                        Text("最多保存 $CUSTOM_PROVIDER_LIMIT 个自定义供应商，删除一个后可继续添加。", color = DangerInk)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = name.isNotBlank() && urlValid,
+                    enabled = name.isNotBlank() && urlValid && draft.customProviders.size < CUSTOM_PROVIDER_LIMIT,
                     onClick = withFeedback {
                         val next = draft.addCustomProvider(name, url, modelId)
                         draft = next
@@ -1905,5 +1857,59 @@ fun AiSettingsScreen(
                 TextButton(onClick = withFeedback { modelEditor = null }) { Text("取消") }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SamplingField(
+    label: String,
+    tag: String,
+    presets: List<Double?>,
+    range: ClosedFloatingPointRange<Double>,
+    perModel: Boolean,
+    current: Double?,
+    update: (Double?) -> Unit
+) {
+    var raw by remember { mutableStateOf(current?.toString().orEmpty()) }
+    // Keep the decimal separator and cursor intact while typing. A reset can still replace the value.
+    LaunchedEffect(current) {
+        if (raw.toDoubleOrNull() != current) raw = current?.toString().orEmpty()
+    }
+    val invalid = raw.isNotBlank() && raw.toDoubleOrNull()?.let { it in range } != true
+    val fallback = if (perModel) "沿用全局" else "服务商默认"
+    val limits = "${range.start}–${range.endInclusive}"
+    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Line)
+    OutlinedTextField(
+        value = raw,
+        onValueChange = { value ->
+            raw = value.trim().replace(',', '.')
+            if (raw.isBlank()) update(null) else raw.toDoubleOrNull()?.takeIf { it in range }?.let(update)
+        },
+        modifier = Modifier.fillMaxWidth().testTag(tag),
+        singleLine = true,
+        label = { Text("$label  ·  $limits") },
+        placeholder = { Text(fallback) },
+        isError = invalid,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        shape = RoundedCornerShape(12.dp)
+    )
+    if (invalid) Text("请输入 $limits 内的值。当前仍使用上次的有效设置。", color = DangerInk, fontSize = 12.sp)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        presets.forEach { option ->
+            FilterChip(
+                selected = current == option,
+                onClick = withFeedback {
+                    raw = option?.toString().orEmpty()
+                    update(option)
+                },
+                label = { Text(option?.toString() ?: fallback, fontSize = 12.sp) },
+                border = null,
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = SoftAccent, selectedLabelColor = AccentColor,
+                    containerColor = Track, labelColor = Muted
+                )
+            )
+        }
     }
 }

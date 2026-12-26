@@ -146,18 +146,19 @@ fun AppTheme(
     }
     val colors = remember(dark, pink, ink) {
         if (dark) {
-            val primary = if (pink) Color(0xFFDF568F) else Color(0xFF22A68C)
-            val wash = if (pink) Color(0xFF3C2232) else Color(0xFF183833)
+            val primary = if (pink) Color(0xFFFF9DC4) else Color(0xFF72DBC4)
+            val onAccent = if (pink) Color(0xFF48112B) else Color(0xFF00382F)
+            val wash = if (pink) Color(0xFF48283B) else Color(0xFF183833)
             val bg = if (pink) Color(0xFF141014) else Color(0xFF0F1514)
             val surface = if (pink) Color(0xFF211A20) else Color(0xFF182120)
             val subtle = if (pink) Color(0xFF2B222A) else Color(0xFF202B29)
             darkColorScheme(
                 primary = primary,
-                onPrimary = Color.White,
+                onPrimary = onAccent,
                 primaryContainer = wash,
                 onPrimaryContainer = if (pink) Color(0xFFFFD0E2) else Color(0xFFB7F3E6),
                 secondary = primary,
-                onSecondary = Color.White,
+                onSecondary = onAccent,
                 secondaryContainer = wash,
                 onSecondaryContainer = ink,
                 background = bg,
@@ -170,12 +171,12 @@ fun AppTheme(
                 surfaceContainer = surface,
                 surfaceContainerHigh = surface,
                 surfaceContainerHighest = subtle,
-                onSurfaceVariant = if (pink) Color(0xFFBCA2B1) else Color(0xFF96B2AD),
+                onSurfaceVariant = if (pink) Color(0xFFCDB6C4) else Color(0xFFACC9C3),
                 outline = if (pink) Color(0xFF594655) else Color(0xFF3C524F),
                 outlineVariant = if (pink) Color(0xFF3A2D38) else Color(0xFF283A37)
             )
         } else {
-            val primary = if (pink) Color(0xFFC63976) else Color(0xFF007D68)
+            val primary = if (pink) Color(0xFFB72C68) else Color(0xFF007461)
             val wash = if (pink) Color(0xFFFFE5F0) else Color(0xFFDEF7F0)
             lightColorScheme(
                 primary = primary,
@@ -186,7 +187,7 @@ fun AppTheme(
                 onSecondary = Color.White,
                 secondaryContainer = wash,
                 onSecondaryContainer = ink,
-                background = if (pink) Color(0xFFFFF7FA) else Color(0xFFF5F8F9),
+                background = if (pink) Color(0xFFFFF6FA) else Color(0xFFF6F8FA),
                 onBackground = ink,
                 surface = Color.White,
                 onSurface = ink,
@@ -196,7 +197,7 @@ fun AppTheme(
                 surfaceContainer = Color.White,
                 surfaceContainerHigh = Color.White,
                 surfaceContainerHighest = if (pink) Color(0xFFF7EAF0) else Color(0xFFEAF2F0),
-                onSurfaceVariant = if (pink) Color(0xFF7D6372) else Color(0xFF5D716D),
+                onSurfaceVariant = if (pink) Color(0xFF735F6B) else Color(0xFF506963),
                 outline = if (pink) Color(0xFFD7BECE) else Color(0xFFC1D3CF),
                 outlineVariant = if (pink) Color(0xFFF1E0EA) else Color(0xFFE5EEEC)
             )

@@ -13,6 +13,37 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class StudyExamFlowTest : StudyFlowTestBase() {
 
+    @Test fun resumeFromHomeKeepsPassageAndMovesToFirstUnanswered() {
+        await("听说读写").performClick()
+        await("点词查义/发音", true)
+        ui.onNodeWithTag("skillReadingNext").performClick()
+        val list = ui.onNodeWithTag("skillReadingList")
+        list.performScrollToNode(hasTestTag("skill_r_51_A"))
+        ui.onNodeWithTag("skill_r_51_A").performClick()
+        await("已存 1", true)
+        await("今日学习").performClick()
+        await("继续上次练习 · 精读第 2 篇").performScrollTo()
+        capture("home-resume")
+        ui.onNodeWithTag("recentPractice").performClick()
+        await("2/20", true)
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("skill_r_52_A").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("skill_r_52_A").assertIsDisplayed()
+        list.performScrollToNode(hasTestTag("skill_r_51_A"))
+        ui.onNodeWithTag("skill_r_51_A").assertIsSelected()
+        await("听力精听").performClick()
+        await("原声")
+        val audio = ui.onNodeWithTag("skillListeningList")
+        audio.performScrollToNode(hasTestTag("skill_l_1_B"))
+        ui.onNodeWithTag("skill_l_1_B").performClick()
+        await("已存 1", true)
+        await("今日学习").performClick()
+        await("继续上次练习 · 真题精听").performScrollTo()
+        ui.onNodeWithTag("recentPractice").performClick()
+        await("听力精听").assertIsSelected()
+        ui.waitUntil(10000) { ui.onAllNodesWithTag("skill_l_2_A").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("skill_l_2_A").assertIsDisplayed()
+    }
+
     @Test fun savedReadingExamCanResume() {
         await("去刷真题").performScrollTo().performClick()
         await("真题模考与专项")

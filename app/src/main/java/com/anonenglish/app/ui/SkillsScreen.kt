@@ -19,6 +19,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -83,7 +89,8 @@ internal fun buildSkillReadingAttempt(
         estimatedScore = (correctCount * 14.2).roundToInt(),
         maxScore = (totalCount * 14.2).roundToInt(),
         durationSeconds = 0,
-        answersJson = Json.encodeToString(ExamAnswersSnapshot(objective = clean)),
+        answersJson = Json.encodeToString(ExamAnswersSnapshot(objective = clean, skillPractice = true,
+            passageIndex = paper.careful.indexOf(passage).takeIf { it >= 0 })),
         completedAt = now
     )
 }
@@ -115,7 +122,7 @@ internal fun buildSkillListeningAttempt(
         estimatedScore = scored.estimatedScore,
         maxScore = scored.maxScore,
         durationSeconds = 0,
-        answersJson = Json.encodeToString(ExamAnswersSnapshot(objective = clean)),
+        answersJson = Json.encodeToString(ExamAnswersSnapshot(objective = clean, skillPractice = true)),
         completedAt = now
     )
 }
@@ -214,6 +221,7 @@ internal fun Segment(labels: List<String>, selected: Int, select: (Int) -> Unit)
             SegmentedButton(
                 selected = i == selected, onClick = withFeedback { select(i) },
                 shape = SegmentedButtonDefaults.itemShape(i, labels.size), icon = {},
+                modifier = Modifier.heightIn(min = 46.dp),
                 colors = SegmentedButtonDefaults.colors(
                     activeContainerColor = SoftAccent, activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     activeBorderColor = AccentColor.copy(alpha = .45f), inactiveBorderColor = Muted.copy(alpha = .30f),
@@ -225,7 +233,7 @@ internal fun Segment(labels: List<String>, selected: Int, select: (Int) -> Unit)
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     fontSize = 13.sp,
-                    fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal
+                    fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Medium
                 )
             }
         }
@@ -250,13 +258,17 @@ fun SkillsScreen(
     onResetLessonRandom: () -> Unit = {},
     onResetReadingRandom: () -> Unit = {},
     onResetListeningRandom: () -> Unit = {},
-    onMarkReadingDone: (String) -> Unit = {},
-    onMarkListeningDone: (String) -> Unit = {},
     onMarkLessonDone: (Int) -> Unit = {},
-    onSaveSkillAttempt: (ExamAttemptEntity) -> Unit = {},
-    openReview: () -> Unit = {}
+    onSaveSkillAttempt: (ExamAttemptEntity, (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
+    openReview: () -> Unit = {},
+    requestedSkill: String? = null,
+    handled: () -> Unit = {}
 ) {
-    var mode by rememberSaveable { mutableIntStateOf(0) } // 0: 真题阅读精读, 1: 真题听力精听, 2: 入门示例
+    val requestedMode = if (requestedSkill?.startsWith("listening/") == true) 1 else 0
+    var mode by rememberSaveable { mutableIntStateOf(requestedMode) }
+    LaunchedEffect(requestedSkill) {
+        if (requestedSkill != null) mode = requestedMode
+    }
     var papers by remember(state.level) { mutableStateOf<List<ExamPaper>?>(null) }
     LaunchedEffect(state.level) {
         papers = withContext(Dispatchers.IO) { runCatching { loadExamPapers(state.level) }.getOrDefault(emptyList()) }
@@ -270,44 +282,43 @@ fun SkillsScreen(
         papers.orEmpty().distinctBy { it.listening.audioUrl.ifBlank { it.id } }
     }
 
+    val compactHeight = LocalConfiguration.current.screenHeightDp < 480
+    val narrow = LocalConfiguration.current.screenWidthDp < 355 || LocalDensity.current.fontScale > 1.16f
+    val tabState = rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 10.dp),
+        Column(Modifier.widthIn(max = 660.dp).fillMaxWidth().padding(horizontal = 14.dp)) {
+            if (!compactHeight) Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Heading("听说读写")
+                if (!narrow) Heading("听说读写")
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = withFeedback { player.stop(); openExam() },
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) { Text("真题中心", fontWeight = FontWeight.Bold) }
                 FilledTonalButton(
                     onClick = withFeedback { player.stop(); write() },
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp)
                 ) {
-                    Icon(Glyphs.Pencil, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("写作/翻译练手", fontWeight = FontWeight.SemiBold)
+                    if (!narrow) {
+                        Icon(Glyphs.Pencil, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text("写作/翻译练手", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp)
-                    .clip(RoundedCornerShape(AppTokens.InnerRadius))
-                    .background(SoftAccent.copy(alpha = .76f))
-                    .border(1.dp, AccentColor.copy(alpha = 0.22f), RoundedCornerShape(AppTokens.InnerRadius))
-                    .clickable(onClick = withFeedback { player.stop(); openExam() })
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "${state.level.title}真题模拟考试 & 六大专项训练",
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text("2023–2025 年 20 套四六级真题，自动阅卷与估分", color = Muted, fontSize = 11.5.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (compactHeight) {
+                    IconButton(onClick = withFeedback { player.stop(); openExam() }) {
+                        Icon(Glyphs.Book, "真题中心", tint = AccentColor)
+                    }
+                    IconButton(onClick = withFeedback { player.stop(); write() }) {
+                        Icon(Glyphs.Pencil, "写作/翻译练手", tint = AccentColor)
+                    }
                 }
-                Text("进入 →", color = AccentColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            }
             Segment(listOf("阅读精读", "听力精听", "入门示例"), mode) {
                 if (mode != it) {
                     player.stop()
@@ -316,7 +327,9 @@ fun SkillsScreen(
             }
         }
 
-        val body = Modifier.widthIn(max = 640.dp).fillMaxWidth().weight(1f)
+        }
+        val body = Modifier.widthIn(max = 660.dp).fillMaxWidth().weight(1f)
+        tabState.SaveableStateProvider("${state.level.name}-$mode") {
         when (mode) {
             0 -> RealReadingSkillTab(
                 aiConfig = aiConfig, openAiSettings = openAiSettings,
@@ -331,8 +344,9 @@ fun SkillsScreen(
                 bookmarkWord = bookmarkWord,
                 openExamPaper = openExamPaper,
                 onResetRandom = onResetReadingRandom,
-                onMarkReadingDone = onMarkReadingDone,
                 onSaveSkillAttempt = onSaveSkillAttempt,
+                requestedKey = requestedSkill?.takeIf { mode == requestedMode }?.substringAfter('/'),
+                handled = handled,
                 openReview = openReview
             )
             1 -> RealListeningSkillTab(
@@ -343,8 +357,9 @@ fun SkillsScreen(
                 loading = papers == null,
                 openExamPaper = openExamPaper,
                 onResetRandom = onResetListeningRandom,
-                onMarkListeningDone = onMarkListeningDone,
                 onSaveSkillAttempt = onSaveSkillAttempt,
+                requestedKey = requestedSkill?.takeIf { mode == requestedMode }?.substringAfter('/'),
+                handled = handled,
                 openReview = openReview
             )
             else -> StarterLessonsTab(
@@ -360,6 +375,55 @@ fun SkillsScreen(
                 onMarkLessonDone = onMarkLessonDone
             )
         }
+        }
+    }
+}
+
+@Composable
+private fun PracticePicker(
+    title: String, index: Int, count: Int, reading: Boolean,
+    answered: Int, total: Int, done: Boolean, saving: Boolean,
+    open: () -> Unit, move: (Int) -> Unit
+) {
+    val tag = if (reading) "skillReading" else "skillListening"
+    val unit = if (reading) "篇" else "套"
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(enabled = index > 0 && !saving, onClick = withFeedback { move(index - 1) }) {
+            Icon(Glyphs.ChevronRight, "上一$unit", Modifier.rotate(180f))
+        }
+        Surface(
+            onClick = withFeedback(open), enabled = !saving, color = Color.Transparent,
+            shape = RoundedCornerShape(AppTokens.InnerRadius),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("${tag}Picker")
+        ) {
+            Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${index + 1}/$count", fontWeight = FontWeight.Bold, color = AccentColor, fontSize = 13.sp)
+                Text(title, Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (answered > 0) {
+                    Text("已存 $answered/$total", color = SuccessInk, fontSize = 12.sp, maxLines = 1)
+                } else if (done) {
+                    Text("已做", color = SuccessInk, fontSize = 12.sp)
+                }
+                Icon(Glyphs.ChevronRight, "选择篇目", Modifier.rotate(90f).size(16.dp), tint = Muted)
+            }
+        }
+        IconButton(enabled = index < count - 1 && !saving,
+            modifier = Modifier.testTag("${tag}Next"), onClick = withFeedback { move(index + 1) }) {
+            Icon(Glyphs.ChevronRight, "下一$unit")
+        }
+    }
+}
+
+@Composable
+private fun RandomRoundRow(summary: DailyRandomSummary, reset: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("第 ${summary.cycle} 轮 · 已做 ${summary.drawnCount}/${summary.totalCount}",
+            Modifier.weight(1f), color = Muted, fontSize = 13.sp)
+        TextButton(onClick = withFeedback(reset)) { Text("重开一轮") }
     }
 }
 
@@ -378,8 +442,9 @@ private fun RealReadingSkillTab(
     bookmarkWord: (Long) -> Unit,
     openExamPaper: (String, ExamMode) -> Unit,
     onResetRandom: () -> Unit,
-    onMarkReadingDone: (String) -> Unit,
-    onSaveSkillAttempt: (ExamAttemptEntity) -> Unit,
+    onSaveSkillAttempt: (ExamAttemptEntity, (Boolean) -> Unit) -> Unit,
+    requestedKey: String?,
+    handled: () -> Unit,
     openReview: () -> Unit
 ) {
     if (loading) {
@@ -393,24 +458,27 @@ private fun RealReadingSkillTab(
         return
     }
 
-    val defaultIndex = remember(passages, state.dailyReadingPaper?.id) {
-        val targetId = state.dailyReadingPaper?.id
-        passages.indexOfFirst { it.paper.id == targetId }.takeIf { it >= 0 } ?: 0
+    val todayKey = state.dailyReadingSummary?.lockedId ?: state.dailyReadingPaper?.readingKey(0)
+    val defaultIndex = remember(passages, todayKey) {
+        passages.indexOfFirst { it.key == todayKey }.takeIf { it >= 0 } ?: 0
     }
     val appContext = LocalContext.current.applicationContext
     val drafts = remember(state.level) {
         SkillDrafts(appContext.getSharedPreferences("skill_drafts", 0), state.level.name, "reading")
     }
     var selectedIdx by rememberSaveable(state.level.name, state.today.toEpochDay(), defaultIndex) {
-        mutableIntStateOf(drafts.resumeIndex(passages.map { it.key }, defaultIndex))
+        mutableIntStateOf(passages.indexOfFirst { it.key == requestedKey }.takeIf { it >= 0 }
+            ?: drafts.resumeIndex(passages.map { it.key }, defaultIndex))
     }
     val safeIdx = selectedIdx.coerceIn(0, passages.lastIndex)
     val entry = passages[safeIdx]
-    val listState = rememberLazyListState()
+    val listState = key(entry.key) { rememberLazyListState() }
     var showPicker by remember { mutableStateOf(false) }
     var showPassageText by rememberSaveable(entry.key) { mutableStateOf(true) }
     var answers by rememberSaveable(entry.key) { mutableStateOf(drafts.read(entry.key, entry.passage.questions)) }
+    var saving by remember(entry.key) { mutableStateOf(false) }
     fun updateAnswers(next: Map<Int, String>) {
+        if (saving) return
         answers = next
         drafts.save(entry.key, next)
     }
@@ -424,86 +492,29 @@ private fun RealReadingSkillTab(
     val qs = entry.passage.questions
     val answeredCount = qs.count { !answers[it.no].isNullOrBlank() }
     val correctCount = qs.count { answers[it.no]?.equals(it.answer, ignoreCase = true) == true }
-    val paperDone = entry.paper.id in state.completedReadingIds
+    val paperDone = entry.key in state.completedReadingIds
     val paragraphs = remember(entry.passage.passage) {
         entry.passage.passage.split(Regex("\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
     }
 
-    Column(modifier) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-            if (state.randomOrderEnabled && state.dailyReadingSummary != null && state.dailyReadingSummary.totalCount > 0) {
-                val rs = state.dailyReadingSummary
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        "今日随机阅读 · 第${rs.cycle}轮（已完成 ${rs.drawnCount}/${rs.totalCount} 套）",
-                        color = Muted,
-                        fontSize = 11.5.sp
-                    )
-                    TextButton(
-                        onClick = withFeedback(onResetRandom),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        modifier = Modifier.heightIn(min = 24.dp)
-                    ) { Text("重开一轮", fontSize = 11.5.sp) }
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                OutlinedButton(
-                    enabled = safeIdx > 0,
-                    onClick = withFeedback { selectedIdx = safeIdx - 1 },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 34.dp)
-                ) { Text("上一篇", fontSize = 12.sp) }
-                Surface(
-                    onClick = withFeedback { showPicker = true },
-                    shape = RoundedCornerShape(12.dp),
-                    color = CardSurface,
-                    modifier = Modifier.weight(1f).heightIn(min = 34.dp).testTag("skillReadingPicker")
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            "${entry.shortTitle} (${safeIdx + 1}/${passages.size})",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AccentColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (!submitted && answeredCount > 0) {
-                            Text("  已存 $answeredCount", fontSize = 11.sp, color = skillCorrectInk)
-                        } else if (paperDone) {
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "已做",
-                                Modifier.background(skillCorrectBg, CircleShape).padding(horizontal = 6.dp, vertical = 1.dp),
-                                color = skillCorrectInk,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-                OutlinedButton(
-                    enabled = safeIdx < passages.lastIndex,
-                    onClick = withFeedback { selectedIdx = safeIdx + 1 },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 34.dp).testTag("skillReadingNext")
-                ) { Text("下一篇", fontSize = 12.sp) }
-            }
-        }
+    LaunchedEffect(requestedKey, entry.key) {
+        if (requestedKey == null) return@LaunchedEffect
+        val idx = passages.indexOfFirst { it.key == requestedKey }
+        if (idx >= 0 && idx != safeIdx) { selectedIdx = idx; return@LaunchedEffect }
+        if (answers.isNotEmpty() && !submitted) {
+            val next = qs.indexOfFirst { it.no !in answers }.let { if (it < 0) qs.size else it }
+            listState.scrollToItem(1 + (if (showPassageText) paragraphs.size else 0) + next)
+        } else listState.scrollToItem(0)
+        handled()
+    }
 
+    Column(modifier) {
+        PracticePicker(
+            title = "${entry.paper.shortPeriod} · 第${entry.paper.setNo}套 · 第${entry.passageIndex + 1}篇",
+            index = safeIdx, count = passages.size, reading = true,
+            answered = if (submitted) 0 else answeredCount, total = qs.size, done = paperDone, saving = saving,
+            open = { showPicker = true }, move = { selectedIdx = it }
+        )
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().testTag("skillReadingList"),
             state = listState,
@@ -628,18 +639,26 @@ private fun RealReadingSkillTab(
                                 if (answeredCount == 0) {
                                     showEmptyConfirm = true
                                 } else {
-                                    drafts.save(entry.key, emptyMap())
-                                    submitted = true
-                                    countedAsDone = true
-                                    onMarkReadingDone(entry.paper.id)
-                                    buildSkillReadingAttempt(entry.paper, entry.passage, answers)?.let(onSaveSkillAttempt)
+                                    if (saving) return@withFeedback
+                                    val attempt = buildSkillReadingAttempt(entry.paper, entry.passage, answers) ?: return@withFeedback
+                                    val savedAnswers = answers
+                                    saving = true
+                                    onSaveSkillAttempt(attempt) { success ->
+                                        saving = false
+                                        if (success && drafts.read(entry.key, entry.passage.questions) == savedAnswers) {
+                                            drafts.save(entry.key, emptyMap())
+                                            submitted = true
+                                            countedAsDone = true
+                                        }
+                                    }
                                 }
                             },
+                            enabled = !saving,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("skillReadingSubmit"),
                             shape = RoundedCornerShape(16.dp)
                         ) {
                             Text(
-                                if (answeredCount > 0) "提交核对答案（$answeredCount/${qs.size}）" else "提交核对答案",
+                                if (saving) "正在保存…" else if (answeredCount > 0) "提交核对答案（$answeredCount/${qs.size}）" else "提交核对答案",
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -675,9 +694,12 @@ private fun RealReadingSkillTab(
             title = { Text("选择${state.level.title}真题阅读（${passages.size} 篇）") },
             text = {
                 LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (state.randomOrderEnabled && state.dailyReadingSummary != null) {
+                        item { RandomRoundRow(state.dailyReadingSummary) { showPicker = false; onResetRandom() } }
+                    }
                     itemsIndexed(passages) { idx, item ->
-                        val isToday = item.paper.id == state.dailyReadingPaper?.id
-                        val done = item.paper.id in state.completedReadingIds
+                        val isToday = item.key == todayKey
+                        val done = item.key in state.completedReadingIds
                         val current = idx == safeIdx
                         Row(
                             Modifier.fillMaxWidth()
@@ -755,8 +777,9 @@ private fun RealListeningSkillTab(
     loading: Boolean,
     openExamPaper: (String, ExamMode) -> Unit,
     onResetRandom: () -> Unit,
-    onMarkListeningDone: (String) -> Unit,
-    onSaveSkillAttempt: (ExamAttemptEntity) -> Unit,
+    onSaveSkillAttempt: (ExamAttemptEntity, (Boolean) -> Unit) -> Unit,
+    requestedKey: String?,
+    handled: () -> Unit,
     openReview: () -> Unit
 ) {
     if (loading) {
@@ -779,12 +802,13 @@ private fun RealListeningSkillTab(
         SkillDrafts(appContext.getSharedPreferences("skill_drafts", 0), state.level.name, "listening")
     }
     var selectedIdx by rememberSaveable(state.level.name, state.today.toEpochDay(), defaultIndex) {
-        mutableIntStateOf(drafts.resumeIndex(listeningPapers.map { it.id }, defaultIndex))
+        mutableIntStateOf(listeningPapers.indexOfFirst { it.id == requestedKey }.takeIf { it >= 0 }
+            ?: drafts.resumeIndex(listeningPapers.map { it.id }, defaultIndex))
     }
     val safeIdx = selectedIdx.coerceIn(0, listeningPapers.lastIndex)
     val paper = listeningPapers[safeIdx]
     val context = LocalContext.current
-    val audioPlayer = remember(paper.id) { ExamAudioPlayer(context) }
+    val audioPlayer = remember(paper.id) { ExamAudioPlayer(context, practiceId = paper.id) }
     LaunchedEffect(paper.listening.audioUrl) {
         audioPlayer.refreshCacheStatus(paper.listening.audioUrl)
     }
@@ -798,7 +822,9 @@ private fun RealListeningSkillTab(
     var showPicker by remember { mutableStateOf(false) }
     var showTranscript by rememberSaveable(paper.id) { mutableStateOf(false) }
     var answers by rememberSaveable(paper.id) { mutableStateOf(drafts.read(paper.id, paper.listening.allQuestions)) }
+    var saving by remember(paper.id) { mutableStateOf(false) }
     fun updateAnswers(next: Map<Int, String>) {
+        if (saving) return
         answers = next
         drafts.save(paper.id, next)
     }
@@ -809,7 +835,7 @@ private fun RealListeningSkillTab(
     var showEmptyConfirm by remember(paper.id) { mutableStateOf(false) }
 
     val allQs = paper.listening.allQuestions
-    val listState = rememberLazyListState()
+    val listState = key(paper.id) { rememberLazyListState() }
     LaunchedEffect(submitted) { if (submitted) listState.animateScrollToItem(0) }
     val answeredCount = allQs.count { !answers[it.no].isNullOrBlank() }
     val result = remember(paper.id, answers, submitted) {
@@ -818,95 +844,41 @@ private fun RealListeningSkillTab(
     val paperDone = paper.id in state.completedListeningIds
     val url = paper.listening.audioUrl
 
+    LaunchedEffect(requestedKey, paper.id) {
+        if (requestedKey == null) return@LaunchedEffect
+        val idx = listeningPapers.indexOfFirst { it.id == requestedKey }
+        if (idx >= 0 && idx != safeIdx) { selectedIdx = idx; return@LaunchedEffect }
+        if (answers.isNotEmpty() && !submitted) {
+            // Controls and transcript precede one header per question group.
+            var item = 2
+            for (group in paper.listening.groups.filter { it.questions.isNotEmpty() }) {
+                item++
+                val firstEmpty = group.questions.indexOfFirst { it.no !in answers }
+                if (firstEmpty >= 0) { item += firstEmpty; break }
+                item += group.questions.size
+            }
+            listState.scrollToItem(item)
+        } else listState.scrollToItem(0)
+        handled()
+    }
+
     Column(modifier) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-            if (state.randomOrderEnabled && state.dailyListeningSummary != null && state.dailyListeningSummary.totalCount > 0) {
-                val ls = state.dailyListeningSummary
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        "今日随机听力 · 第${ls.cycle}轮（已完成 ${ls.drawnCount}/${ls.totalCount} 套）",
-                        color = Muted,
-                        fontSize = 11.5.sp
-                    )
-                    TextButton(
-                        onClick = withFeedback { audioPlayer.pause(); onResetRandom() },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        modifier = Modifier.heightIn(min = 24.dp)
-                    ) { Text("重开一轮", fontSize = 11.5.sp) }
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                OutlinedButton(
-                    enabled = safeIdx > 0,
-                    onClick = withFeedback { audioPlayer.pause(); selectedIdx = safeIdx - 1 },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 34.dp)
-                ) { Text("上一套", fontSize = 12.sp) }
-                Surface(
-                    onClick = withFeedback { showPicker = true },
-                    shape = RoundedCornerShape(12.dp),
-                    color = CardSurface,
-                    modifier = Modifier.weight(1f).heightIn(min = 34.dp).testTag("skillListeningPicker")
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            "${paper.shortPeriod} 第${paper.setNo}套 (${safeIdx + 1}/${listeningPapers.size})",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AccentColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (!submitted && answeredCount > 0) {
-                            Text("  已存 $answeredCount", fontSize = 11.sp, color = skillCorrectInk)
-                        } else if (paperDone) {
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "已做",
-                                Modifier.background(skillCorrectBg, CircleShape).padding(horizontal = 6.dp, vertical = 1.dp),
-                                color = skillCorrectInk,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-                OutlinedButton(
-                    enabled = safeIdx < listeningPapers.lastIndex,
-                    onClick = withFeedback { audioPlayer.pause(); selectedIdx = safeIdx + 1 },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 34.dp).testTag("skillListeningNext")
-                ) { Text("下一套", fontSize = 12.sp) }
-            }
-        }
-
-        // Isolated sticky audio player card so 400ms progress updates do not recompose the 25 questions below.
-        SkillListeningAudioCard(
-            audioPlayer = audioPlayer,
-            url = url,
-            paperPeriod = paper.shortPeriod,
-            questionCount = allQs.size
+        PracticePicker(
+            title = "${paper.shortPeriod} · 第${paper.setNo}套",
+            index = safeIdx, count = listeningPapers.size, reading = false,
+            answered = if (submitted) 0 else answeredCount, total = allQs.size, done = paperDone, saving = saving,
+            open = { showPicker = true }, move = { audioPlayer.pause(); selectedIdx = it }
         )
-
+        SkillListeningAudioCard(audioPlayer, url)
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().testTag("skillListeningList"),
             state = listState,
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            item(key = "controls-${paper.id}", contentType = "controls") {
+                ListeningAdjustments(audioPlayer)
+            }
             if (submitted && result != null) {
                 item(key = "lscore-${paper.id}", contentType = "score") {
                     val wrongAnswered = allQs.count { !answers[it.no].isNullOrBlank() && !answers[it.no].equals(it.answer, ignoreCase = true) }
@@ -963,12 +935,14 @@ private fun RealListeningSkillTab(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = withFeedback { showTranscript = !showTranscript },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
-                        ) { Text(if (showTranscript) "收起双语原文" else "展开原声逐句精听", fontSize = 12.5.sp) }
+                        ) { Text(if (showTranscript) "收起双语原文" else "逐句精听", fontSize = 13.sp) }
                         OutlinedButton(
                             onClick = withFeedback { audioPlayer.pause(); openExamPaper(paper.id, ExamMode.LISTENING) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
-                        ) { Text("计时模考模式", fontSize = 12.5.sp) }
+                        ) { Text("计时模考", fontSize = 13.sp) }
                     }
                     AnimatedVisibility(showTranscript) {
                         TranscriptPanel(paper, audioPlayer) { sec -> audioPlayer.playFrom(url, sec) }
@@ -1019,18 +993,26 @@ private fun RealListeningSkillTab(
                                 if (answeredCount == 0) {
                                     showEmptyConfirm = true
                                 } else {
-                                    drafts.save(paper.id, emptyMap())
-                                    submitted = true
-                                    countedAsDone = true
-                                    onMarkListeningDone(paper.id)
-                                    buildSkillListeningAttempt(paper, answers)?.let(onSaveSkillAttempt)
+                                    if (saving) return@withFeedback
+                                    val attempt = buildSkillListeningAttempt(paper, answers) ?: return@withFeedback
+                                    val savedAnswers = answers
+                                    saving = true
+                                    onSaveSkillAttempt(attempt) { success ->
+                                        saving = false
+                                        if (success && drafts.read(paper.id, paper.listening.allQuestions) == savedAnswers) {
+                                            drafts.save(paper.id, emptyMap())
+                                            submitted = true
+                                            countedAsDone = true
+                                        }
+                                    }
                                 }
                             },
+                            enabled = !saving,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("skillListeningSubmit"),
                             shape = RoundedCornerShape(16.dp)
                         ) {
                             Text(
-                                if (answeredCount > 0) "提交核对答案（$answeredCount/${allQs.size}）" else "提交核对答案",
+                                if (saving) "正在保存…" else if (answeredCount > 0) "提交核对答案（$answeredCount/${allQs.size}）" else "提交核对答案",
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -1064,6 +1046,9 @@ private fun RealListeningSkillTab(
             title = { Text("选择${state.level.title}真题听力（${listeningPapers.size} 套）") },
             text = {
                 LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (state.randomOrderEnabled && state.dailyListeningSummary != null) {
+                        item { RandomRoundRow(state.dailyListeningSummary) { showPicker = false; audioPlayer.pause(); onResetRandom() } }
+                    }
                     itemsIndexed(listeningPapers) { idx, item ->
                         val isToday = item.id == state.dailyListeningPaper?.id
                         val done = item.id in state.completedListeningIds
@@ -1162,8 +1147,9 @@ private fun SkillChoiceCard(
                         .clip(RoundedCornerShape(13.dp))
                         .background(bg)
                         .border(1.dp, borderColor, RoundedCornerShape(13.dp))
-                        .clickable(enabled = !submitted, onClick = withFeedback { onChoose(opt.key) })
-                        .padding(horizontal = 11.dp, vertical = 10.dp)
+                        .selectable(selected = isSelected, enabled = !submitted, role = Role.RadioButton,
+                            onClick = withFeedback { onChoose(opt.key) })
+                        .heightIn(min = 52.dp).padding(horizontal = 11.dp, vertical = 10.dp)
                         .testTag("${tagPrefix}_${question.no}_${opt.key}"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1375,93 +1361,131 @@ private fun StarterLessonsTab(
 }
 
 @Composable
-private fun SkillListeningAudioCard(
-    audioPlayer: ExamAudioPlayer,
-    url: String,
-    paperPeriod: String,
-    questionCount: Int
-) {
-    val audioState by audioPlayer.state.collectAsStateWithLifecycle()
-    val rates = remember { listOf(0.75f, 1f, 1.25f) }
+private fun SkillListeningAudioCard(audioPlayer: ExamAudioPlayer, url: String) {
+    // Only this small row observes the playback clock while the questions scroll.
+    val audio by audioPlayer.state.collectAsStateWithLifecycle()
+    val playing = audio.status == AudioStatus.PLAYING || audio.status == AudioStatus.PREPARING
+    val position = formatDuration(audio.positionMs / 1000)
+    val duration = if (audio.durationMs > 0) formatDuration(audio.durationMs / 1000) else "--:--"
+    var speedMenu by remember { mutableStateOf(false) }
+    var showSeek by remember(audioPlayer) { mutableStateOf(false) }
+    val from = audio.loopStart
+    val to = audio.loopEnd
     Surface(
-        color = CardSurface,
-        shadowElevation = 0.dp,
+        color = CardSurface, shape = RoundedCornerShape(18.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-        shape = RoundedCornerShape(AppTokens.CardRadius),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FilledIconButton(
-                    onClick = withFeedback { audioPlayer.playOrToggle(url) },
-                    modifier = Modifier.size(42.dp)
-                ) {
-                    if (audioState.status == AudioStatus.PREPARING) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                    } else {
-                        Icon(
-                            if (audioState.status == AudioStatus.PLAYING) Glyphs.Stop else Glyphs.Play,
-                            if (audioState.status == AudioStatus.PLAYING) "暂停听力" else "播放真题听力",
-                            Modifier.size(20.dp)
-                        )
-                    }
+        Row(Modifier.padding(horizontal = 6.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilledIconButton(
+                onClick = withFeedback { audioPlayer.playOrToggle(url) },
+                modifier = Modifier.size(48.dp)
+            ) {
+                if (audio.status == AudioStatus.PREPARING) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary)
+                } else {
+                    Icon(if (playing) Glyphs.Pause else Glyphs.Play, if (playing) "暂停听力" else "播放真题听力")
                 }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        when (audioState.status) {
-                            AudioStatus.PREPARING -> "缓冲中 · 点击暂停"
-                            AudioStatus.PLAYING -> "真题原声播放中"
-                            AudioStatus.PAUSED -> "已暂停 · 点击继续"
-                            AudioStatus.ERROR -> "音频加载失败"
-                            AudioStatus.IDLE -> "播放${paperPeriod}真题听力"
-                        },
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val posText = formatDuration(audioState.positionMs / 1000)
-                    val durText = if (audioState.durationMs > 0) formatDuration(audioState.durationMs / 1000) else "--:--"
-                    val cacheLabel = if (audioState.isOfflineCached) "已离线缓存" else "在线原声"
-                    Text("$posText / $durText · 共 $questionCount 题 · $cacheLabel", color = Muted, fontSize = 11.5.sp)
+            }
+            Column(
+                Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                    .clickable(onClickLabel = "调整播放进度与循环", onClick = withFeedback { showSeek = true })
+                    .heightIn(min = 48.dp).padding(horizontal = 10.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
+                val label = when {
+                    audio.error != null -> "加载失败 · 重试"
+                    to != null -> "A–B 循环中"
+                    audio.status == AudioStatus.PREPARING -> "正在缓冲"
+                    audio.status == AudioStatus.PAUSED && audio.positionMs > 0 -> "继续精听"
+                    audio.isOfflineCached -> "离线原声"
+                    else -> "真题原声"
                 }
-                Box {
-                    var expanded by remember { mutableStateOf(false) }
-                    TextButton(onClick = withFeedback { expanded = true }) {
-                        Text("${audioState.rate}× ▾", maxLines = 1)
-                    }
-                    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                        rates.forEach { rate ->
-                            DropdownMenuItem(
-                                text = { Text("$rate×") },
-                                onClick = withFeedback {
-                                    audioPlayer.setRate(rate)
-                                    expanded = false
-                                }
-                            )
-                        }
+                Text(label, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text("$position / $duration", color = Muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1)
+                if (audio.durationMs > 0) {
+                    LinearProgressIndicator(progress = { audio.positionMs.toFloat() / audio.durationMs },
+                        modifier = Modifier.fillMaxWidth().height(3.dp), trackColor = SoftAccent)
+                }
+            }
+            Box {
+                TextButton(onClick = withFeedback { speedMenu = true },
+                    contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    Text("${audio.rate}×", maxLines = 1, fontSize = 13.sp)
+                }
+                DropdownMenu(speedMenu, onDismissRequest = { speedMenu = false }) {
+                    listOf(0.75f, 1f, 1.25f).forEach { rate ->
+                        DropdownMenuItem(text = { Text("$rate×") }, onClick = withFeedback {
+                            audioPlayer.setRate(rate)
+                            speedMenu = false
+                        })
                     }
                 }
             }
-            NoiseSelector(audioState.noise, audioPlayer::setNoise)
-            if (audioState.durationMs > 0) {
-                var dragging by remember { mutableStateOf<Float?>(null) }
-                Slider(
-                    value = dragging ?: audioState.positionMs.toFloat().coerceIn(0f, audioState.durationMs.toFloat()),
-                    onValueChange = { dragging = it },
-                    onValueChangeFinished = {
-                        dragging?.let { audioPlayer.seekTo(it.toInt()) }
-                        dragging = null
-                    },
-                    valueRange = 0f..audioState.durationMs.toFloat(),
-                    modifier = Modifier.fillMaxWidth().height(26.dp)
-                )
-            }
-            if (audioState.error != null) {
-                Text(audioState.error.orEmpty(), color = skillWrongInk, fontSize = 12.sp)
+            IconButton(modifier = Modifier.testTag("listeningAdjust"),
+                onClick = withFeedback { showSeek = true }) {
+                Icon(Glyphs.Sliders, "调整进度与循环", tint = AccentColor, modifier = Modifier.size(21.dp))
             }
         }
+    }
+    if (showSeek) {
+        var drag by remember { mutableStateOf<Float?>(null) }
+        AlertDialog(
+            onDismissRequest = { showSeek = false },
+            title = { Text("播放与循环") },
+            text = {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    Text("${drag?.let { formatDuration(it.toInt() / 1000) } ?: position} / $duration",
+                        color = AccentColor, fontWeight = FontWeight.Bold)
+                    if (audio.durationMs > 0) {
+                        Slider(
+                            value = drag ?: audio.positionMs.toFloat().coerceIn(0f, audio.durationMs.toFloat()),
+                            onValueChange = { drag = it },
+                            onValueChangeFinished = { drag?.let { audioPlayer.seekTo(it.toInt()) }; drag = null },
+                            valueRange = 0f..audio.durationMs.toFloat()
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = withFeedback { audioPlayer.seekTo(audio.positionMs - 10000) }) { Text("退 10 秒") }
+                        FilledIconButton(onClick = withFeedback { audioPlayer.playOrToggle(url) }) {
+                            Icon(if (playing) Glyphs.Pause else Glyphs.Play, if (playing) "暂停" else "播放")
+                        }
+                        TextButton(enabled = audio.durationMs > 0,
+                            onClick = withFeedback { audioPlayer.seekTo(audio.positionMs + 10000) }) { Text("进 10 秒") }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Line)
+                    Text("片段循环", fontWeight = FontWeight.Bold)
+                    Text(when {
+                        from != null && to != null -> "${formatDuration(from / 1000)} 至 ${formatDuration(to / 1000)}，跳出片段将结束循环。"
+                        from != null -> "起点 ${formatDuration(from / 1000)}，至少间隔一秒后设置终点。"
+                        else -> "播放时标记起点和终点，反复听这一小段。"
+                    }, color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
+                    Row {
+                        OutlinedButton(
+                            enabled = audio.canMarkLoop,
+                            onClick = withFeedback(audioPlayer::markLoop)
+                        ) { Text(if (from == null) "设起点 A" else if (to == null) "设终点 B" else "关闭循环") }
+                        if (from != null && to == null) TextButton(onClick = withFeedback(audioPlayer::clearLoop)) { Text("重置") }
+                    }
+                    NoiseSelector(audio.noise, audioPlayer::setNoise)
+                    audio.error?.let { Text(it, color = DangerInk) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSeek = false }) { Text("完成") } }
+        )
+    }
+}
+
+@Composable
+private fun ListeningAdjustments(audioPlayer: ExamAudioPlayer) {
+    val state = audioPlayer.state.collectAsStateWithLifecycle()
+    val noise by remember(audioPlayer) { derivedStateOf { state.value.noise } }
+    val error by remember(audioPlayer) { derivedStateOf { state.value.error } }
+    Column {
+        NoiseSelector(noise, audioPlayer::setNoise)
+        error?.let { Text(it, color = DangerInk, fontSize = 13.sp) }
     }
 }
 

@@ -44,7 +44,8 @@ data class DailyRandomSummary(
     val drawnCount: Int,
     val totalCount: Int,
     val cycle: Int,
-    val lockedCount: Int
+    val lockedCount: Int,
+    val lockedId: String? = null
 )
 
 fun drawDailyItems(

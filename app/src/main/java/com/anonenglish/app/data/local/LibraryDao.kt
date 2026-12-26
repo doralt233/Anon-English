@@ -20,7 +20,8 @@ data class DayStats(val day: Long, val total: Int, val known: Int)
 data class BackupOptions(
     val includeSkillDrafts: Boolean = true,
     val includePreferences: Boolean = true,
-    val includeAiNonSecret: Boolean = true
+    val includeAiNonSecret: Boolean = true,
+    val includeServiceAddresses: Boolean = false
 )
 
 @Serializable
@@ -62,7 +63,8 @@ data class AiNonSecretBackup(
     val customGradeInstruction: String? = null,
     val customExplainInstruction: String? = null,
     val coaches: Set<String> = emptySet(),
-    val coachNote: String? = null
+    val coachNote: String? = null,
+    val separateProIds: Boolean = false
 )
 
 @Serializable
@@ -76,8 +78,14 @@ data class Archive(
     val wordGroupTags: List<WordGroupTagEntity> = emptyList(),
     val skillDrafts: Map<String, String> = emptyMap(),
     val preferencesBackup: PreferencesBackup? = null,
-    val aiNonSecretBackup: AiNonSecretBackup? = null
+    val aiNonSecretBackup: AiNonSecretBackup? = null,
+    // Older archives do not distinguish an omitted section from an explicitly empty one.
+    val skillDraftsIncluded: Boolean = false
 ) {
+    val hasSkillDrafts get() = skillDraftsIncluded || skillDrafts.isNotEmpty()
+    val hasServiceAddresses get() = preferencesBackup?.customVoiceSources?.isNotEmpty() == true ||
+        aiNonSecretBackup?.customProviders?.isNotEmpty() == true
+
     fun validate() {
         require(format == FORMAT)
         require(extraWords.all { (it.id < 0 || it.id in 401..420) && it.english.isNotBlank() })
@@ -87,7 +95,7 @@ data class Archive(
         require(mistakeReasons.all { it.recordKey.isNotBlank() && it.createdAt >= 0L })
         require(wordGroupTags.all { it.groupName.isNotBlank() && it.updatedAt >= 0L })
         require(skillDrafts.size <= 500 && skillDrafts.all { (k, v) ->
-            com.anonenglish.app.data.SkillDrafts.isValidDraftKey(k) && v.length <= 8192
+            com.anonenglish.app.data.SkillDrafts.isValidEntry(k, v)
         })
         preferencesBackup?.let { pref ->
             pref.style?.let { Style.valueOf(it) }
@@ -95,17 +103,15 @@ data class Archive(
             pref.accent?.let { Accent.valueOf(it) }
             pref.dailyGoal?.let { require(it in MIN_DAILY_GOAL..MAX_DAILY_GOAL) }
             pref.readingSize?.let { require(it in 85..130) }
-            require(pref.customVoiceSources.size <= 12 && pref.customVoiceSources.all { src ->
-                src.id.isNotBlank() && validateVoiceUrlTemplate(src.usUrlTemplate) &&
-                    (src.ukUrlTemplate.isBlank() || validateVoiceUrlTemplate(src.ukUrlTemplate))
-            })
+            require(pref.customVoiceSources.size <= MAX_CUSTOM_VOICE_SOURCES && pref.customVoiceSources.all { it.valid() })
+            require(pref.customVoiceSources.distinctBy { it.id }.size == pref.customVoiceSources.size)
         }
         aiNonSecretBackup?.let { ai ->
-            require(ai.customProviders.size <= 30)
-            require(ai.customModels.size <= 60)
-            require((ai.customGradeInstruction?.length ?: 0) <= 4000)
-            require((ai.customExplainInstruction?.length ?: 0) <= 4000)
-            require((ai.coachNote?.length ?: 0) <= 400)
+            require(ai.customProviders.size <= CUSTOM_PROVIDER_LIMIT)
+            require(ai.customModels.size <= MODEL_GROUP_LIMIT)
+            require((ai.customGradeInstruction?.length ?: 0) <= AI_PROMPT_LIMIT)
+            require((ai.customExplainInstruction?.length ?: 0) <= AI_PROMPT_LIMIT)
+            require((ai.coachNote?.length ?: 0) <= COACH_NOTE_LIMIT)
         }
         fun checkPaper(id: String, mode: String, payload: String) {
             require(id.matches(Regex("cet[46]-[0-9]{6}-[123]")))

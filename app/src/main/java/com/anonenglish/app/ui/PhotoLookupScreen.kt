@@ -173,7 +173,7 @@ fun PhotoLookupScreen(
                         modifier = Modifier.fillMaxWidth().testTag("aiVisionExtractButton")
                     ) {
                         if (recognizing) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                             Spacer(Modifier.width(8.dp))
                         }
                         Text(if (recognizing) "正在识图提取…" else "AI 识图提取生词")

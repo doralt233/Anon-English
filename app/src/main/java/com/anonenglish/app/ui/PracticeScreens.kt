@@ -1,6 +1,11 @@
 package com.anonenglish.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,6 +31,34 @@ import com.anonenglish.app.ui.theme.*
 import com.anonenglish.app.viewmodel.StudyState
 
 @Composable
+private fun WeekStrip(state: StudyState, calendar: () -> Unit) {
+    val monday = state.today.minusDays((state.today.dayOfWeek.value - 1).toLong())
+    val days = remember(monday) { (0..6).map { monday.plusDays(it.toLong()) } }
+    val checked = remember(state.checkIns) { state.checkIns.toSet() }
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp).clip(RoundedCornerShape(16.dp))
+        .background(CardSubtle).clickable(onClickLabel = "查看本周打卡", onClick = withFeedback(calendar))
+        .padding(vertical = 8.dp)) {
+        days.forEach { date ->
+            val done = date.toEpochDay() in checked
+            val today = date == state.today
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("一二三四五六日"[date.dayOfWeek.value - 1].toString(), fontSize = 11.sp, lineHeight = 16.sp, color = Muted)
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.size(28.dp).background(if (done) AccentColor else Color.Transparent, CircleShape)
+                    .then(if (today && !done) Modifier.border(1.dp, AccentColor, CircleShape) else Modifier)
+                    .semantics { contentDescription = "${date.monthValue}月${date.dayOfMonth}日" +
+                        if (done) "已打卡" else if (today) "今天" else "未打卡" },
+                    contentAlignment = Alignment.Center) {
+                    if (done) Icon(Glyphs.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                    else Text("${date.dayOfMonth}", fontSize = 12.sp, lineHeight = 16.sp,
+                        color = if (today) AccentColor else Muted, fontWeight = if (today) FontWeight.Bold else FontWeight.Normal)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun ProfileScreen(
     state: StudyState,
     speak: (String) -> Unit,
@@ -48,7 +81,7 @@ fun ProfileScreen(
         groupTags.map { it.groupName }.distinct().sorted()
     }
 
-    var selectedGroup by rememberSaveable { mutableStateOf("全部") }
+    var selectedGroup by rememberSaveable(state.level) { mutableStateOf("全部") }
     var editingGroupWord by remember { mutableStateOf<WordEntity?>(null) }
     var showBulkImport by remember { mutableStateOf(false) }
     var showPdfExport by remember { mutableStateOf(false) }
@@ -64,8 +97,8 @@ fun ProfileScreen(
     var removing by remember { mutableStateOf<WordEntity?>(null) }
     LazyColumn(
         Modifier.fillMaxSize().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 600.dp),
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "profile-header", contentType = "header") {
             Row(
@@ -83,31 +116,21 @@ fun ProfileScreen(
                     Text("设置", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(36.dp).background(SoftAccent, RoundedCornerShape(11.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Glyphs.Calendar, null, Modifier.size(19.dp), tint = AccentColor)
-                    }
-                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Subheading(if (state.checkedIn) "今日已打卡" else "今日还未打卡")
-                        Text("完成任一级的当日词组，每天记一次。", color = Muted, fontSize = 12.5.sp)
+                        Text("连续 ${state.streakDays} 天　累计 ${state.checkIns.size} 天",
+                            color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
+                    }
+                    Box(Modifier.size(42.dp).background(if (state.checkedIn) SuccessBg else SoftAccent, CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Icon(if (state.checkedIn) Glyphs.Check else Glyphs.Calendar, null,
+                            tint = if (state.checkedIn) SuccessInk else AccentColor)
                     }
                 }
-                Spacer(Modifier.height(14.dp))
-                SubCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
-                    Text(
-                        "连续 ${state.streakDays} 天　累计 ${state.checkIns.size} 天",
-                        fontSize = 17.5.sp,
-                        color = AccentColor,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
+                WeekStrip(state, calendar)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(
                         onClick = withFeedback(calendar),
@@ -158,6 +181,8 @@ fun ProfileScreen(
                         Text("真题中心", fontWeight = FontWeight.Bold)
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Progress(state.learnedWordCount.toFloat() / state.activeWordCount.coerceAtLeast(1))
             }
         }
 
@@ -197,7 +222,7 @@ fun ProfileScreen(
                                 border = null,
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = AccentColor,
-                                    selectedLabelColor = Color.White,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                                     containerColor = Track,
                                     labelColor = Muted
                                 ),

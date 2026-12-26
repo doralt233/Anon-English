@@ -200,7 +200,7 @@ fun ExamSessionScreen(
                             border = null,
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = AccentColor,
-                                selectedLabelColor = Color.White,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                                 containerColor = CardSurface,
                                 labelColor = Muted
                             ),
@@ -407,6 +407,14 @@ fun ExamSessionScreen(
             },
             dismissButton = { TextButton(onClick = withFeedback { confirmExit = false }) { Text("留在此页") } }
         )
+    } else if (confirmExit && vm.isPractice) {
+        AlertDialog(
+            onDismissRequest = { confirmExit = false },
+            title = { Text("退出重练？") },
+            text = { Text("本次重练尚未交卷，退出会丢弃新答案。原成绩和计时草稿都会保留。") },
+            confirmButton = { TextButton(onClick = withFeedback { audioPlayer.pause(); exit() }) { Text("退出重练") } },
+            dismissButton = { TextButton(onClick = withFeedback { confirmExit = false }) { Text("继续作答") } }
+        )
     } else if (confirmExit) {
         AlertDialog(
             onDismissRequest = { if (!saving) confirmExit = false },
@@ -505,7 +513,8 @@ private fun ScoreSummaryBanner(
                     if (state.objectiveQuestionNos.isEmpty()) {
                         "主观题估分 ${result.correctCount} / ${result.totalCount} · 用时 ${formatDuration(state.elapsedSec)}"
                     } else {
-                        "客观题答对 ${result.correctCount} / ${result.totalCount} · 用时 ${formatDuration(state.elapsedSec)}"
+                        "客观题答对 ${result.correctCount} / ${result.totalCount}" +
+                    if (state.elapsedSec > 0) " · 用时 ${formatDuration(state.elapsedSec)}" else ""
                     },
                     color = Muted, fontSize = 13.sp
                 )
@@ -613,7 +622,7 @@ private fun ExamListeningAudioCard(audioPlayer: ExamAudioPlayer, url: String) {
                     modifier = Modifier.size(44.dp)
                 ) {
                     if (audioState.status == AudioStatus.PREPARING) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                     } else {
                         Icon(
                             if (audioState.status == AudioStatus.PLAYING) Glyphs.Stop else Glyphs.Play,
@@ -963,7 +972,7 @@ private fun BankedClozeSection(
                                     Text(
                                         "${opt.key}. ${opt.text}",
                                         color = when {
-                                            selected -> Color.White
+                                            selected -> MaterialTheme.colorScheme.onPrimary
                                             used -> Muted
                                             else -> MaterialTheme.colorScheme.onSurface
                                         },
@@ -1224,7 +1233,7 @@ private fun MatchingStatementCard(
                 val fg = when {
                     isCorrectAns -> examCorrectInk
                     submitted && isSel && !right -> examWrongInk
-                    isSel -> Color.White
+                    isSel -> MaterialTheme.colorScheme.onPrimary
                     else -> Muted
                 }
                 Box(
@@ -1828,7 +1837,7 @@ private fun AnswerSheetDialog(
                                         ) {
                                             Text(
                                                 if (!ans.isNullOrBlank()) "$no:$ans" else "$no",
-                                                color = if (!ans.isNullOrBlank()) Color.White else Muted,
+                                                color = if (!ans.isNullOrBlank()) MaterialTheme.colorScheme.onPrimary else Muted,
                                                 fontSize = 11.sp, fontWeight = FontWeight.Bold
                                             )
                                         }

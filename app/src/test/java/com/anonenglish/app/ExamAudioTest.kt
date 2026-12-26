@@ -23,6 +23,23 @@ class ExamAudioTest {
         }
     }
 
+    @Test fun loopStateFollowsManualSeekingAndRejectsInvalidMarkers() {
+        val initial = ExamAudioState(durationMs = 12_000, positionMs = 2_000)
+        assertFalse(initial.seek(11_500).canMarkLoop)
+        val start = initial.nextMarker()
+        assertEquals(2_000, start.loopStart)
+        assertFalse(start.seek(2_999).canMarkLoop)
+        val loop = start.seek(8_500).nextMarker()
+        assertEquals(2_000, loop.positionMs)
+        assertEquals(8_500, loop.loopEnd)
+        assertEquals(2_000, loop.seek(5_000).loopStart)
+        assertNull(loop.seek(8_500).loopEnd)
+        assertNull(loop.seek(-1).loopStart)
+        assertEquals(12_000, loop.seek(14_000).positionMs)
+        assertNull(loop.nextMarker().loopStart)
+        assertNull(loop.clearLoop().loopEnd)
+    }
+
     @Test fun bypassIsBitExact() {
         val filter = SpeechFilter(44100)
         for (sample in -32768..32767) check(filter.process(sample.toShort(), NoiseMode.ORIGINAL).toInt() == sample)

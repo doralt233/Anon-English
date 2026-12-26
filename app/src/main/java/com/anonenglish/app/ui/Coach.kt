@@ -44,7 +44,7 @@ internal fun CoachSettings(draft: AiConfig, change: (AiConfig) -> Unit) {
                 },Modifier.testTag("coach-${feature.name}"))
             }
         }
-        OutlinedTextField(draft.coachNote,{change(draft.copy(coachNote=it.take(300)))},
+        OutlinedTextField(draft.coachNote,{change(draft.copy(coachNote=it.take(com.anonenglish.app.model.COACH_NOTE_LIMIT)))},
             label={Text("补充要求（选填）")},placeholder={Text("例如，多用校园生活举例")},maxLines=4,
             modifier=Modifier.fillMaxWidth())
         Text("补充要求随每次助手请求一起发送，请勿填写密码或个人资料。",color=Muted,fontSize=12.sp)

@@ -155,7 +155,7 @@ abstract class StudyDao {
     @Transaction
     open suspend fun saveAttempt(attempt: ExamAttemptEntity): Long {
         val row = insertAttempt(attempt)
-        dropDraft(attempt.paperId, attempt.mode)
+        if (attempt.snapshotOrNull()?.skillPractice != true) dropDraft(attempt.paperId, attempt.mode)
         return row
     }
 

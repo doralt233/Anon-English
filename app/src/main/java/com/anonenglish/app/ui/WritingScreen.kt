@@ -194,9 +194,17 @@ private fun ColumnScope.Editor(
             }
             if (error != null) Text(error, Modifier.padding(bottom = 6.dp),
                 color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+            if (essay && !compact) {
+                LinearProgressIndicator(
+                    progress = { (state.count / 120f).coerceIn(0f, 1f) },
+                    color = if (state.count > 180) WarningInk else if (state.count >= 120) SuccessInk else AccentColor,
+                    trackColor = Track, modifier = Modifier.fillMaxWidth().height(4.dp)
+                )
+                Spacer(Modifier.height(8.dp))
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("已写 ${state.count} 词", color = AccentColor, fontWeight = FontWeight.Bold)
+                    Text("已写 ${state.count} 词", color = if (essay && state.count > 180) WarningInk else AccentColor, fontWeight = FontWeight.Bold)
                     Text(if (essay) "目标 120–180 词" else "汉译英练习", color = Muted, fontSize = 13.sp)
                 }
                 Button(enabled = state.canSubmit, onClick = withFeedback { focus.clearFocus(); submit() },

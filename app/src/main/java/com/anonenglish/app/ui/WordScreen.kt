@@ -12,8 +12,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.LiveRegionMode
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -68,17 +71,20 @@ fun WordScreen(
         }
         if (toPrefetch.isNotEmpty()) prefetchPronunciation(toPrefetch)
     }
+    val config = LocalConfiguration.current
+    val short = config.screenHeightDp < 670 || LocalDensity.current.fontScale > 1.15f
+    val landscape = config.screenHeightDp < 460
     Column(
-        Modifier.fillMaxHeight().widthIn(max = 600.dp).fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 10.dp)
+        Modifier.fillMaxHeight().widthIn(max = if (landscape) 760.dp else 600.dp).fillMaxWidth()
+            .padding(horizontal = if (short) 12.dp else 18.dp, vertical = if (short) 4.dp else 10.dp)
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val compact = maxWidth < 344.dp || LocalDensity.current.fontScale > 1.08f
-            val largeText = maxWidth < 266.dp || LocalDensity.current.fontScale > 1.18f
+            val largeText = maxWidth < 318.dp || LocalDensity.current.fontScale > 1.18f
             Column {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically) {
                         Text("背单词", fontSize = if (compact) 22.sp else 25.sp, fontWeight = FontWeight.Bold)
                         if (LocalPink.current && !compact) {
                             Spacer(Modifier.width(4.dp))
@@ -94,52 +100,63 @@ fun WordScreen(
                     }
                     if (!largeText) AccentPicker(accent, changeAccent)
                 }
-                if (largeText) AccentPicker(accent, changeAccent)
+                if (largeText) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        AccentPicker(accent, changeAccent)
+                        TextButton(onClick = withFeedback(openVocab)) {
+                            Text("词库 ${state.activeWordCount}", fontSize = 12.sp)
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = if (short) 2.dp else 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(state.level.title + when {
+                            round.retries > 0 -> " · 待重练 ${round.retries} 词"
+                            card?.last != null && card.last.day < turn.day -> " · 到期复习"
+                            state.level == Level.CET4 -> " · 高频核心词"
+                            else -> " · 大纲核心词"
+                        }, modifier = Modifier.weight(1f, fill = false), color = Muted, fontSize = 14.sp)
+                        if (!largeText) Text(
+                            "词库 ${state.activeWordCount}",
+                            Modifier.clip(CircleShape).background(SoftAccent)
+                                .clickable(onClick = withFeedback(openVocab))
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                            color = AccentColor, fontSize = 12.sp, fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text("已学 ${round.count} / ${round.target}", color = AccentColor,
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
             }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(state.level.title + when {
-                    round.retries > 0 -> " · 待重练 ${round.retries} 词"
-                    card?.last != null && card.last.day < turn.day -> " · 到期复习"
-                    state.level == Level.CET4 -> " · 高频核心词"
-                    else -> " · 大纲核心词"
-                }, color = Muted, fontSize = 14.sp)
-                Text(
-                    "词库 ${state.activeWordCount}",
-                    Modifier.clip(CircleShape).background(SoftAccent)
-                        .clickable(onClick = withFeedback(openVocab))
-                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                    color = AccentColor, fontSize = 12.sp, fontWeight = FontWeight.Bold
-                )
-            }
-            Text("已学 ${round.count} / ${round.target}", color = AccentColor,
-                fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
         Progress(progress)
         Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth().padding(top = if (short) 2.dp else 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            listOf("阶梯训练", "真题词频", "随身听", "熟词僻义").forEach { title ->
-                Surface(
-                    onClick = withFeedback { tools(title) },
-                    shape = CircleShape,
-                    color = CardSurface,
-                    border = BorderStroke(1.dp, Line),
-                    modifier = Modifier.heightIn(min = 34.dp)
-                ) {
-                    Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-                        Text(title, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("阶梯训练", "真题词频", "随身听", "熟词僻义").forEach { title ->
+                    Surface(
+                        onClick = withFeedback { tools(title) },
+                        shape = CircleShape,
+                        color = CardSurface,
+                        border = BorderStroke(1.dp, Line),
+                        modifier = Modifier.heightIn(min = 42.dp)
+                    ) {
+                        Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                            Text(title, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                        }
                     }
                 }
             }
@@ -150,7 +167,7 @@ fun WordScreen(
                     shape = CircleShape,
                     color = SoftAccent,
                     border = BorderStroke(1.dp, AccentColor.copy(alpha = 0.22f)),
-                    modifier = Modifier.heightIn(min = 34.dp)
+                    modifier = Modifier.heightIn(min = 42.dp)
                 ) {
                     Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
                         Text("更多", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = AccentColor)
@@ -201,7 +218,7 @@ fun WordScreen(
                     }
                 }
                 Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = 16.dp),
+                    Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = if (short) 6.dp else 16.dp),
                     verticalArrangement = Arrangement.Center
                 ) {
                     FlashCard(round, card.word, accent, speak, busy = busy, onRequestSkip = { confirmSkipWord = card.word })
@@ -265,26 +282,34 @@ private fun FlashCard(
             }
         }
     }
-    val breathingRoom by animateDpAsState(
-        if (round.explanation) 0.dp else 18.dp, animationSpec = tween(240), label = "cardPadding"
-    )
+    val compact = LocalConfiguration.current.screenHeightDp < 680 || LocalDensity.current.fontScale > 1.15f
+    val breathingRoom = if (compact || round.explanation) 0.dp else 22.dp
     Panel {
-        Spacer(Modifier.height(16.dp + breathingRoom))
-        Text(word.english, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold,
-            fontSize = if (word.english.length > 10) 31.sp else 37.sp, lineHeight = 45.sp)
+        Spacer(Modifier.height(if (compact) 0.dp else 16.dp + breathingRoom))
+        val headSize = when {
+            word.english.length > 14 -> 23.sp
+            word.english.length > 10 || compact -> 30.sp
+            else -> 39.sp
+        }
+        Text(word.english, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .clickable(onClickLabel = "朗读当前单词", onClick = withFeedback { speak(word.english) }),
+            textAlign = TextAlign.Center, fontWeight = FontWeight.Bold,
+            fontSize = headSize, lineHeight = headSize * 1.22f, letterSpacing = (-0.5).sp)
         Row(Modifier.align(Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-            Text(phonetic, fontSize = 17.sp, color = Muted)
+            Text(phonetic, Modifier.weight(1f, fill = false), fontSize = 16.sp, color = Muted)
             Spacer(Modifier.width(8.dp))
             SpeakButton("朗读单词") { speak(word.english) }
         }
-        Spacer(Modifier.height(16.dp))
-        HorizontalDivider(color = Line)
-        Spacer(Modifier.height(16.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(example, Modifier.weight(1f), fontSize = 17.sp, lineHeight = 25.sp)
-            SpeakButton("朗读例句") { speak(word.example) }
+        if (word.example.isNotBlank()) {
+            Spacer(Modifier.height(if (compact) 4.dp else 14.dp))
+            Row(Modifier.fillMaxWidth().background(CardSubtle, RoundedCornerShape(16.dp))
+                .padding(start = 14.dp, end = 4.dp, top = if (compact) 8.dp else 14.dp, bottom = if (compact) 8.dp else 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(example, Modifier.weight(1f), fontSize = 17.sp, lineHeight = 26.sp)
+                SpeakButton("朗读例句") { speak(word.example) }
+            }
         }
-        Spacer(Modifier.height(breathingRoom))
+        Spacer(Modifier.height(if (round.explanation) 0.dp else breathingRoom))
         AnimatedVisibility(
             visible = round.explanation,
             enter = expandVertically(tween(260), expandFrom = Alignment.Top) + fadeIn(tween(210))
@@ -297,7 +322,8 @@ private fun FlashCard(
                     Text(label, color = Muted, fontSize = 12.sp)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Line)
-                Text(word.definition, fontSize = 19.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold)
+                Text(word.definition, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    fontSize = 19.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(14.dp))
                 Column(Modifier.fillMaxWidth().background(SoftAccent, RoundedCornerShape(16.dp)).padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -354,7 +380,7 @@ private fun RatingButtons(enabled: Boolean, rate: (Rating) -> Unit) {
             val (bg, fg) = when (rating) {
                 Rating.UNKNOWN -> DangerBg to DangerInk
                 Rating.FUZZY -> WarningBg to WarningInk
-                Rating.KNOWN -> AccentColor to Color.White
+                Rating.KNOWN -> AccentColor to MaterialTheme.colorScheme.onPrimary
             }
             val interaction = remember { MutableInteractionSource() }
             Button(
@@ -411,7 +437,7 @@ fun AccentPicker(accent: Accent, select: (Accent) -> Unit) {
                 label = "accentBg"
             )
             val pillFg by animateColorAsState(
-                targetValue = if (selected) Color.White else Muted,
+                targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else Muted,
                 animationSpec = tween(180),
                 label = "accentFg"
             )

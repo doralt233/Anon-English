@@ -53,7 +53,8 @@ fun ExamHubScreen(
         attempts.filter { it.mode == ExamMode.MOCK_FULL.name }.maxOfOrNull { it.estimatedScore }
     }
     val bestByPaperAndMode = remember(attempts) {
-        attempts.groupBy { it.paperId to it.mode }
+        attempts.filterNot { it.mode == ExamMode.CAREFUL.name && it.totalCount < 10 }
+            .groupBy { it.paperId to it.mode }
             .mapValues { (_, list) -> list.maxBy { it.estimatedScore } }
     }
     val periodRange = remember(papers) {
@@ -232,7 +233,7 @@ private fun LevelPillSwitch(current: Level, onSelect: (Level) -> Unit) {
             ) {
                 Text(
                     lvl.title,
-                    color = if (selected) Color.White else Muted,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary else Muted,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -441,7 +442,8 @@ private fun AttemptHistoryCard(
                 Text(attempt.paperTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text(
                     (if (mode == ExamMode.WRITING || mode == ExamMode.TRANSLATION) "估分" else "答对") +
-                        " ${attempt.correctCount}/${attempt.totalCount} · 用时 ${formatDuration(attempt.durationSeconds)}",
+                        " ${attempt.correctCount}/${attempt.totalCount}" +
+                        if (attempt.durationSeconds > 0) " · 用时 ${formatDuration(attempt.durationSeconds)}" else " · 自主练习",
                     color = Muted, fontSize = 13.sp
                 )
             }

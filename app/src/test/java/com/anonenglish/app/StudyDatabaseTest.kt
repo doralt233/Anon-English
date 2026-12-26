@@ -207,6 +207,52 @@ class StudyDatabaseTest {
         }
     }
 
+    @Test fun onlyUsedRouterModelsPersistLocallyAndTheirLimitsDoNotChangePreferences() = runBlocking {
+        withDb {
+            val repo = RoomStudyRepository(this, context.getSharedPreferences("router_limits", 0))
+            val info = RouterModelInfo(2048, temperature = false, imageInput = false)
+            val cfg = AiConfig(baseUrl = "https://openrouter.ai/api/v1/", model = "Vendor/Demo",
+                defaultTemperature = 0.7, openRouterModels = mapOf("vendor/demo" to info, "unused" to info))
+            repo.aiConfig(cfg)
+            val read = repo.aiConfig()
+            assertEquals(setOf("vendor/demo"), read.openRouterModels.keys)
+            assertEquals(info, read.currentRouterInfo())
+            assertEquals(0.7, read.defaultTemperature!!, 0.0)
+            assertNull(read.requestPlan().policy.temperature)
+            assertEquals(8192, read.gradeMaxTokens)
+            assertEquals(2048, read.requestPlan().policy.limitTokens(8192))
+            assertNull(read.switchToProvider(aiProviderPresets.first { it.id == "qwen" }).currentRouterInfo())
+        }
+    }
+
+    @Test fun legacySiliconFlowPreferencesSurviveUpgradeAndCanThenBeEditedSeparately() = runBlocking {
+        withDb {
+            val prefs = context.getSharedPreferences("legacy_pro", 0)
+            val normal = "moonshotai/Kimi-K2.6"
+            val pro = "Pro/$normal"
+            val key = modelOverrideKey("siliconflow", normal)
+            val proKey = modelOverrideKey("siliconflow", pro)
+            prefs.edit().clear()
+                .putString("ai_base_url", "https://api.siliconflow.cn/v1/")
+                .putString("ai_model", pro)
+                .putString("ai_model_overrides_json", """{"$key":{"temperature":0.2,"gradeMaxTokens":9000}}""")
+                .putStringSet("ai_hidden_models", setOf("siliconflow::x"))
+                .commit()
+            val repo = RoomStudyRepository(this, prefs)
+            val old = repo.aiConfig()
+            assertEquals(9000, old.effectiveParamsFor().gradeMaxTokens)
+            assertEquals(0.2, old.effectiveParamsFor().temperature!!, 0.0)
+            assertEquals(old.modelOverrides[key], old.modelOverrides[proKey])
+            assertTrue("siliconflow::pro/x" in old.hiddenModels)
+            repo.aiConfig(old.withModelOverride("siliconflow", pro, ModelParamOverride(temperature = 0.5)))
+            assertEquals(0.5, repo.aiConfig().effectiveParamsFor().temperature!!, 0.0)
+            assertEquals(0.2, repo.aiConfig().modelOverrides[key]!!.temperature!!, 0.0)
+            repo.aiConfig(repo.aiConfig().resetModelOverride("siliconflow", pro))
+            assertFalse(repo.aiConfig().hasModelOverride("siliconflow", pro))
+            assertTrue(repo.aiConfig().hasModelOverride("siliconflow", normal))
+        }
+    }
+
     @Test fun settingsAndTargetsPersistSeparately() = runBlocking {
         withDb {
             val prefs = context.getSharedPreferences("prefs", Context.MODE_PRIVATE)

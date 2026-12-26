@@ -12,8 +12,39 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
+import okhttp3.Call
 import java.util.concurrent.TimeUnit
+
+// Size estimates from the bundled catalog's HTTP headers. Actual downloads use the
+// server's current Content-Length, since the publisher can replace a recording.
+private val trackSizeEstimate = mapOf(
+    "cet4-202506-1" to 11337330L,
+    "cet4-202506-3" to 11337330L,
+    "cet4-202506-2" to 11414799L,
+    "cet4-202412-1" to 7025520L,
+    "cet4-202412-2" to 10819336L,
+    "cet4-202412-3" to 10819336L,
+    "cet4-202406-1" to 22562096L,
+    "cet4-202406-2" to 22652772L,
+    "cet4-202406-3" to 22652772L,
+    "cet4-202312-1" to 24187048L,
+    "cet6-202512-2" to 25163452L,
+    "cet6-202506-1" to 18857236L,
+    "cet6-202506-3" to 18857236L,
+    "cet6-202506-2" to 18973052L,
+    "cet6-202412-1" to 14178683L,
+    "cet6-202412-3" to 14178683L,
+    "cet6-202412-2" to 12833063L,
+    "cet6-202406-1" to 19814544L,
+    "cet6-202406-3" to 19814544L,
+    "cet6-202406-2" to 18757877L
+)
+
+internal fun Context.onWifi(): Boolean = runCatching {
+    val manager = getSystemService(android.net.ConnectivityManager::class.java) ?: return false
+    val network = manager.activeNetwork ?: return false
+    manager.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+}.getOrDefault(false)
 
 enum class TrackCacheStatus {
     NOT_DOWNLOADED,
@@ -34,6 +65,7 @@ data class ListeningTrackItem(
     val fileSizeBytes: Long = 0L,
     val errorMessage: String? = null
 ) {
+    val estimateBytes: Long get() = paperIds.firstNotNullOfOrNull { trackSizeEstimate[it] } ?: 0L
     val progress: Float
         get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
 }
@@ -43,7 +75,8 @@ data class ListeningCacheOverview(
     val downloadedCount: Int = 0,
     val totalCount: Int = 0,
     val totalBytes: Long = 0L,
-    val activeDownloads: Int = 0
+    val activeDownloads: Int = 0,
+    val batchLevels: Set<Level> = emptySet()
 )
 
 fun formatStorageBytes(bytes: Long): String {
@@ -74,11 +107,17 @@ internal fun isLikelyListeningMp3Header(header: ByteArray, length: Int): Boolean
 class ListeningAudioCacheManager(
     context: Context,
     private val cacheRoot: File = File(context.applicationContext.filesDir, "listening_audio"),
-    private val client: OkHttpClient = defaultClient
+    private val client: OkHttpClient = defaultClient,
+    private val canDecode: (File) -> Boolean = ::canDecodeListeningMp3
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val activeJobs = ConcurrentHashMap<String, Job>()
-    private val batchJobs = ConcurrentHashMap<Level, Job>()
+    private val app = context.applicationContext
+    private class Transfer(val call: Call, val batch: Level?, val wifiOnly: Boolean) {
+        lateinit var job: Job
+    }
+    // All state changes, including publishing the final file, check ownership under stateLock.
+    private val activeJobs = mutableMapOf<String, Transfer>()
+    private val batchJobs = mutableMapOf<Level, Job>()
     private val stateLock = Any()
     private val trackMeta = linkedMapOf<String, ListeningTrackItem>()
 
@@ -90,7 +129,7 @@ class ListeningAudioCacheManager(
     fun cachedFile(url: String): File? {
         if (url.isBlank()) return null
         val file = fileFor(url)
-        return file.takeIf { it.isFile && it.length() >= MIN_AUDIO_BYTES }
+        return file.takeIf(::validFile)
     }
 
     fun isCached(url: String): Boolean = cachedFile(url) != null
@@ -169,220 +208,187 @@ class ListeningAudioCacheManager(
     }
 
     fun download(url: String) {
-        if (url.isBlank()) return
-        if (cachedFile(url) != null) {
-            refreshDiskStatus()
-            return
-        }
-        if (activeJobs.containsKey(url)) return
-        val job = scope.launch {
+        synchronized(stateLock) { startLocked(url, null, false) }
+    }
+
+    private fun startLocked(url: String, level: Level?, wifiOnly: Boolean): Job? {
+        if (url.isBlank() || cachedFile(url) != null) return null
+        activeJobs[url]?.let { return it.job }
+        val request = Request.Builder().url(url).header("User-Agent", "AnonEnglish Android").build()
+        val owner = Transfer(client.newCall(request), level, wifiOnly)
+        owner.job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                performDownload(url)
+                performDownload(url, owner)
             } finally {
-                activeJobs.remove(url)
-                synchronized(stateLock) { publishLocked() }
-            }
-        }
-        activeJobs[url] = job
-        synchronized(stateLock) {
-            trackMeta[url]?.let {
-                trackMeta[url] = it.copy(
-                    status = TrackCacheStatus.DOWNLOADING,
-                    downloadedBytes = 0L,
-                    totalBytes = -1L,
-                    errorMessage = null
-                )
-            }
-            publishLocked()
-        }
-    }
-
-    fun downloadAllForLevel(level: Level) {
-        batchJobs[level]?.cancel()
-        batchJobs[level] = scope.launch {
-            val pendingUrls = synchronized(stateLock) {
-                trackMeta.values
-                    .filter { it.level == level && cachedFile(it.url) == null }
-                    .map { it.url }
-            }
-            for (url in pendingUrls) {
-                if (!isActive) break
-                if (cachedFile(url) != null) continue
-                download(url)
-                activeJobs[url]?.join()
-            }
-        }
-    }
-
-    fun cancel(url: String) {
-        activeJobs.remove(url)?.cancel()
-        runCatching { partFileFor(url).delete() }
-        synchronized(stateLock) {
-            trackMeta[url]?.let {
-                val disk = cachedFile(url)
-                trackMeta[url] = if (disk != null) {
-                    it.copy(status = TrackCacheStatus.DOWNLOADED, fileSizeBytes = disk.length(), errorMessage = null)
-                } else {
-                    it.copy(status = TrackCacheStatus.NOT_DOWNLOADED, downloadedBytes = 0L, totalBytes = -1L, errorMessage = null)
-                }
-            }
-            publishLocked()
-        }
-    }
-
-    fun delete(url: String) {
-        activeJobs.remove(url)?.cancel()
-        runCatching { fileFor(url).delete() }
-        runCatching { partFileFor(url).delete() }
-        synchronized(stateLock) {
-            trackMeta[url]?.let {
-                trackMeta[url] = it.copy(
-                    status = TrackCacheStatus.NOT_DOWNLOADED,
-                    downloadedBytes = 0L,
-                    totalBytes = -1L,
-                    fileSizeBytes = 0L,
-                    errorMessage = null
-                )
-            }
-            publishLocked()
-        }
-    }
-
-    fun clearAll() {
-        batchJobs.values.forEach { it.cancel() }
-        batchJobs.clear()
-        activeJobs.values.forEach { it.cancel() }
-        activeJobs.clear()
-        runCatching {
-            if (cacheRoot.isDirectory) {
-                cacheRoot.listFiles()?.forEach { f ->
-                    if (f.isFile) f.delete()
-                }
-            }
-        }
-        synchronized(stateLock) {
-            for ((url, item) in trackMeta.entries.toList()) {
-                trackMeta[url] = item.copy(
-                    status = TrackCacheStatus.NOT_DOWNLOADED,
-                    downloadedBytes = 0L,
-                    totalBytes = -1L,
-                    fileSizeBytes = 0L,
-                    errorMessage = null
-                )
-            }
-            publishLocked()
-        }
-    }
-
-    private fun partFileFor(url: String): File {
-        val target = fileFor(url)
-        return File(target.parentFile, "${target.name}.part")
-    }
-
-    private suspend fun performDownload(url: String) {
-        val target = fileFor(url)
-        val part = partFileFor(url)
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "AnonEnglish/1.2 Android")
-            .build()
-        val call = client.newCall(request)
-        try {
-            cacheRoot.mkdirs()
-            val response = call.execute()
-            response.use { resp ->
-                if (!resp.isSuccessful) {
-                    markFailed(url, "服务器返回 ${resp.code}，请稍后重试")
-                    return
-                }
-                val body = resp.body ?: run {
-                    markFailed(url, "音频内容为空")
-                    return
-                }
-                val total = body.contentLength()
-                var downloaded = 0L
-                var lastEmit = 0L
-                val header = ByteArray(16)
-                var headerFilled = 0
-                body.byteStream().use { input ->
-                    FileOutputStream(part).use { out ->
-                        val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (headerFilled < header.size) {
-                                val take = minOf(n, header.size - headerFilled)
-                                System.arraycopy(buf, 0, header, headerFilled, take)
-                                headerFilled += take
-                            }
-                            out.write(buf, 0, n)
-                            downloaded += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmit >= 120L) {
-                                lastEmit = now
-                                updateProgress(url, downloaded, total)
-                            }
-                        }
-                        out.flush()
+                synchronized(stateLock) {
+                    if (activeJobs[url] === owner) {
+                        activeJobs.remove(url)
+                        publishLocked()
                     }
                 }
-                if (downloaded < MIN_AUDIO_BYTES || !isLikelyListeningMp3Header(header, headerFilled)) {
-                    runCatching { part.delete() }
-                    markFailed(url, "下载内容不是有效的 MP3 音频")
-                    return
+            }
+        }
+        activeJobs[url] = owner
+        trackMeta[url]?.let {
+            trackMeta[url] = it.copy(status = TrackCacheStatus.DOWNLOADING, downloadedBytes = 0,
+                totalBytes = -1, errorMessage = null)
+        }
+        publishLocked()
+        owner.job.start()
+        return owner.job
+    }
+
+    fun downloadAllForLevel(level: Level, wifiOnly: Boolean = false) {
+        synchronized(stateLock) {
+            if (level in batchJobs) return
+            val pending = trackMeta.values.filter {
+                it.level == level && it.status != TrackCacheStatus.DOWNLOADED
+            }.map { it.url }
+            val batch = scope.launch(start = CoroutineStart.LAZY) {
+                val job = currentCoroutineContext().job
+                try {
+                    for (url in pending) {
+                        ensureActive()
+                        if (wifiOnly && !app.onWifi()) {
+                            synchronized(stateLock) {
+                                if (batchJobs[level] === job && url !in activeJobs) {
+                                    failedLocked(url, "Wi-Fi 不可用，批量下载已停止")
+                                }
+                            }
+                            break
+                        }
+                        val transfer = synchronized(stateLock) {
+                            if (batchJobs[level] !== job) return@launch
+                            startLocked(url, level, wifiOnly)
+                        }
+                        transfer?.join()
+                    }
+                } finally {
+                    synchronized(stateLock) {
+                        if (batchJobs[level] === job) batchJobs.remove(level)
+                        publishLocked()
+                    }
                 }
-                if (target.exists()) target.delete()
-                if (!part.renameTo(target)) {
-                    part.copyTo(target, overwrite = true)
-                    part.delete()
+            }
+            batchJobs[level] = batch
+            publishLocked()
+            batch.start()
+        }
+    }
+
+    fun cancelBatch(level: Level) {
+        synchronized(stateLock) {
+            batchJobs.remove(level)?.cancel()
+            activeJobs.filterValues { it.batch == level }.keys.forEach { resetLocked(it, false) }
+            publishLocked()
+        }
+    }
+
+    private fun resetLocked(url: String, delete: Boolean) {
+        activeJobs.remove(url)?.let {
+            it.job.cancel()
+            it.call.cancel()
+        }
+        if (delete) fileFor(url).delete()
+        val disk = cachedFile(url)
+        trackMeta[url]?.let {
+            trackMeta[url] = it.copy(
+                status = if (disk == null) TrackCacheStatus.NOT_DOWNLOADED else TrackCacheStatus.DOWNLOADED,
+                downloadedBytes = 0, totalBytes = -1, fileSizeBytes = disk?.length() ?: 0, errorMessage = null
+            )
+        }
+    }
+
+    fun cancel(url: String) = synchronized(stateLock) {
+        resetLocked(url, false)
+        publishLocked()
+    }
+
+    fun delete(url: String) = synchronized(stateLock) {
+        resetLocked(url, true)
+        publishLocked()
+    }
+
+    fun clearAll() = synchronized(stateLock) {
+        batchJobs.values.forEach { it.cancel() }
+        batchJobs.clear()
+        (activeJobs.keys + trackMeta.keys).forEach { resetLocked(it, true) }
+        cacheRoot.listFiles()?.filter { it.isFile && it.name.startsWith("cet_") }?.forEach { it.delete() }
+        publishLocked()
+    }
+
+    private suspend fun performDownload(url: String, owner: Transfer) {
+        val target = fileFor(url)
+        var part: File? = null
+        fun fail(message: String) = synchronized(stateLock) {
+            if (activeJobs[url] === owner) failedLocked(url, message)
+        }
+        try {
+            owner.call.execute().use { response ->
+                if (response.code != 200) return fail("服务器返回 ${response.code}，请稍后重试")
+                val body = response.body ?: return fail("音频内容为空")
+                val total = body.contentLength()
+                cacheRoot.mkdirs()
+                if (total > 0 && cacheRoot.usableSpace < total) return fail("可用空间不足")
+                val temp = File.createTempFile(target.name, ".part", cacheRoot)
+                part = temp
+                var downloaded = 0L
+                var lastEmit = 0L
+                val context = currentCoroutineContext()
+                body.byteStream().use { input ->
+                    FileOutputStream(temp).use { out ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            context.ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            downloaded += n
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - lastEmit >= 250L) {
+                                lastEmit = now
+                                if (owner.wifiOnly && !app.onWifi()) return fail("Wi-Fi 已断开，下载已停止")
+                                synchronized(stateLock) {
+                                    if (activeJobs[url] !== owner) return
+                                    trackMeta[url]?.let { trackMeta[url] = it.copy(downloadedBytes = downloaded, totalBytes = total) }
+                                    publishLocked()
+                                }
+                            }
+                        }
+                    }
                 }
+                if ((total >= 0 && downloaded != total) || !validFile(temp)) return fail("音频不完整或格式异常，请重新下载")
+                context.ensureActive()
+                if (!canDecode(temp)) return fail("手机无法解码这段录音，请重试或使用在线播放")
+                context.ensureActive()
+                if (owner.wifiOnly && !app.onWifi()) return fail("Wi-Fi 已断开，下载已停止")
                 synchronized(stateLock) {
+                    if (activeJobs[url] !== owner || !owner.job.isActive) return
+                    // Same directory, so a reader only ever sees a complete file.
+                    if (!temp.renameTo(target)) return fail("无法保存音频，请检查可用空间")
                     trackMeta[url]?.let {
-                        trackMeta[url] = it.copy(
-                            status = TrackCacheStatus.DOWNLOADED,
-                            downloadedBytes = target.length(),
-                            totalBytes = target.length(),
-                            fileSizeBytes = target.length(),
-                            errorMessage = null
-                        )
+                        trackMeta[url] = it.copy(status = TrackCacheStatus.DOWNLOADED,
+                            downloadedBytes = downloaded, totalBytes = downloaded, fileSizeBytes = downloaded,
+                            errorMessage = null)
                     }
                     publishLocked()
                 }
             }
         } catch (cancel: CancellationException) {
-            runCatching { call.cancel() }
-            runCatching { part.delete() }
             throw cancel
         } catch (_: Exception) {
-            runCatching { part.delete() }
-            markFailed(url, "网络不稳定，下载中断，请重试")
+            fail("下载中断，请检查网络或可用空间后重试")
+        } finally {
+            part?.delete()
         }
     }
 
-    private fun updateProgress(url: String, downloaded: Long, total: Long) {
-        synchronized(stateLock) {
-            trackMeta[url]?.let {
-                if (it.status == TrackCacheStatus.DOWNLOADING) {
-                    trackMeta[url] = it.copy(downloadedBytes = downloaded, totalBytes = total)
-                    publishLocked()
-                }
-            }
+    private fun failedLocked(url: String, message: String) {
+        trackMeta[url]?.let {
+            trackMeta[url] = it.copy(status = TrackCacheStatus.FAILED, downloadedBytes = 0,
+                totalBytes = -1, errorMessage = message)
         }
-    }
-
-    private fun markFailed(url: String, message: String) {
-        synchronized(stateLock) {
-            trackMeta[url]?.let {
-                trackMeta[url] = it.copy(
-                    status = TrackCacheStatus.FAILED,
-                    downloadedBytes = 0L,
-                    totalBytes = -1L,
-                    errorMessage = message
-                )
-            }
-            publishLocked()
-        }
+        publishLocked()
     }
 
     private fun publishLocked() {
@@ -394,7 +400,8 @@ class ListeningAudioCacheManager(
             downloadedCount = downloaded.size,
             totalCount = list.size,
             totalBytes = bytes,
-            activeDownloads = activeJobs.size
+            activeDownloads = activeJobs.size,
+            batchLevels = batchJobs.keys.toSet()
         )
     }
 
@@ -415,11 +422,17 @@ class ListeningAudioCacheManager(
             return File(root, "cet_$hex.mp3")
         }
 
+        private fun validFile(file: File): Boolean = runCatching {
+            if (!file.isFile || file.length() < MIN_AUDIO_BYTES) return false
+            val header = ByteArray(16)
+            file.inputStream().use { isLikelyListeningMp3Header(header, it.read(header)) }
+        }.getOrDefault(false)
+
         fun cachedFile(context: Context, url: String): File? {
             if (url.isBlank()) return null
             val root = File(context.applicationContext.filesDir, "listening_audio")
             val file = fileForUrl(root, url)
-            return file.takeIf { it.isFile && it.length() >= MIN_AUDIO_BYTES }
+            return file.takeIf(::validFile)
         }
     }
 }

@@ -7,14 +7,20 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.anonenglish.app.AnonApplication
 import com.anonenglish.app.data.SkillDrafts
+import com.anonenglish.app.data.decodeBackup
+import com.anonenglish.app.data.portable
+import com.anonenglish.app.data.portableAddress
 import com.anonenglish.app.data.local.*
 import com.anonenglish.app.model.*
 import com.anonenglish.app.ui.EnglishSpeech
 import com.anonenglish.app.ui.theme.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+data class RecentPractice(val path: String, val title: String, val detail: String, val updated: Long)
 
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val anonApp = app as AnonApplication
@@ -27,6 +33,43 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     val drafts = dao.drafts()
     val marks = dao.marks()
+    fun recentPractice(level: Level): Flow<RecentPractice?> {
+        val changes = callbackFlow {
+            val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> trySend(Unit) }
+            skillDraftPrefs.registerOnSharedPreferenceChangeListener(listener)
+            trySend(Unit)
+            awaitClose { skillDraftPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        }.conflate()
+        return combine(changes, drafts) { _, exams ->
+            val pool = repository.examPapers(level).associateBy { it.id }
+            val prefs = SkillDrafts.exportAll(skillDraftPrefs)
+            val skills = prefs.keys.asSequence()
+                .filter { it.startsWith("${level.name}/") && "/answers/" in it }
+                .mapNotNull { path ->
+                    val kind = path.substringAfter('/').substringBefore('/')
+                    val key = path.substringAfter("/answers/")
+                    val p = pool[key.substringBefore('#')] ?: return@mapNotNull null
+                    val index = key.substringAfter('#', "").toIntOrNull()
+                    val reading = kind == "reading"
+                    val qs = if (reading) p.careful.getOrNull(index ?: -1)?.questions
+                        ?: return@mapNotNull null else p.listening.allQuestions
+                    val count = SkillDrafts(skillDraftPrefs, level.name, kind).read(key, qs).size
+                    if (count == 0) return@mapNotNull null
+                    val stamp = prefs[path.replace("/answers/", "/updated/")]?.toLongOrNull()
+                        ?: if (prefs["${level.name}/$kind/recent"] == key) 1L else 0L
+                    val title = if (reading) "精读第 ${index!! + 1} 篇" else "真题精听"
+                    RecentPractice("$kind/$key", title, "${p.shortPeriod} 第${p.setNo}套 · 已答 $count/${qs.size}", stamp)
+                }.maxByOrNull { it.updated }
+            val timed = exams.filter { it.paperId in pool }.maxByOrNull { it.updated }?.let { exam ->
+                val paper = pool.getValue(exam.paperId)
+                val mode = ExamMode.fromName(exam.mode)
+                val minutes = (mode.durationSec - exam.elapsed).coerceAtLeast(0)
+                RecentPractice("exam_session/${paper.id}/${mode.name}", mode.title,
+                    "${paper.shortPeriod} 第${paper.setNo}套 · 剩余 ${(minutes + 59) / 60} 分钟", exam.updated)
+            }
+            listOfNotNull(skills, timed).maxByOrNull { it.updated }
+        }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    }
     fun days(level: Level) = dao.days(level)
     fun mistakeReasons(level: Level) = dao.observeMistakeReasons(level)
     fun wordGroupTags(level: Level) = dao.observeWordGroupTags(level)
@@ -47,6 +90,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     val notice = MutableStateFlow<String?>(null)
     val pending = MutableStateFlow<Archive?>(null)
+    val skippedSections = MutableStateFlow<List<String>>(emptyList())
     val exportOptions = MutableStateFlow(BackupOptions())
     val restoreOptions = MutableStateFlow(BackupOptions())
     val busy = MutableStateFlow(false)
@@ -65,7 +109,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         style.value = s
     }
 
-    private fun capturePreferencesBackup(): PreferencesBackup {
+    private fun capturePreferencesBackup(includeAddresses: Boolean): PreferencesBackup {
         val rs = loadReadingStyle()
         val vs = VoiceSourceStore(voicePrefs).load()
         return PreferencesBackup(
@@ -80,18 +124,20 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             anonCompanionEnabled = planPrefs.getBoolean("anon_companion_enabled", true),
             randomOrderEnabled = repository.randomOrderEnabled(),
             onlinePronunciation = voicePrefs.getBoolean(EnglishSpeech.KEY_ONLINE_PRONUNCIATION, true),
-            voiceSourceId = vs.selectedSourceId,
+            voiceSourceId = vs.selectedSourceId.takeIf { id -> builtInVoiceSources.any { it.id == id } ||
+                (includeAddresses && vs.customSources.any { it.id == id && it.portable() }) },
             voiceAutoFallback = vs.autoFallback,
-            customVoiceSources = vs.customSources
+            customVoiceSources = vs.customSources.filter { includeAddresses && it.portable() }
         )
     }
 
-    private fun captureAiNonSecretBackup(): AiNonSecretBackup {
-        val ai = repository.aiConfig()
-        // Explicitly strip apiKey and savedProviders so no secret ever leaves the device.
+    private fun captureAiNonSecretBackup(includeAddresses: Boolean): AiNonSecretBackup {
+        val ai = repository.aiConfig().sanitized()
+        // Explicit allowlist. Local credentials and provider profiles are deliberately excluded.
         return AiNonSecretBackup(
-            customProviders = ai.customProviders,
-            customModels = ai.customModels,
+            separateProIds = true,
+            customProviders = ai.customProviders.filter { includeAddresses && portableAddress(it.baseUrl) }.take(CUSTOM_PROVIDER_LIMIT),
+            customModels = ai.customModels.entries.take(MODEL_GROUP_LIMIT).associate { it.toPair() },
             hiddenModels = ai.hiddenModels,
             modelOverrides = ai.modelOverrides,
             reasoningMode = ai.reasoningMode,
@@ -117,14 +163,16 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val base = dao.export()
         return base.copy(
             skillDrafts = if (options.includeSkillDrafts) SkillDrafts.exportAll(skillDraftPrefs) else emptyMap(),
-            preferencesBackup = if (options.includePreferences) capturePreferencesBackup() else null,
-            aiNonSecretBackup = if (options.includeAiNonSecret) captureAiNonSecretBackup() else null
-        )
+            skillDraftsIncluded = options.includeSkillDrafts,
+            preferencesBackup = if (options.includePreferences) capturePreferencesBackup(options.includeServiceAddresses) else null,
+            aiNonSecretBackup = if (options.includeAiNonSecret) captureAiNonSecretBackup(options.includeServiceAddresses) else null
+        ).also { it.validate() }
     }
 
     internal suspend fun applyArchive(data: Archive, options: BackupOptions) {
         dao.restore(data)
-        if (options.includeSkillDrafts && data.skillDrafts.isNotEmpty()) {
+        repository.rebuildPracticeProgress()
+        if (options.includeSkillDrafts && data.hasSkillDrafts) {
             SkillDrafts.restoreAll(skillDraftPrefs, data.skillDrafts)
         }
         if (options.includePreferences) {
@@ -152,9 +200,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     val curVoice = store.load()
                     store.save(
                         VoiceSourceConfig(
-                            selectedSourceId = pref.voiceSourceId ?: curVoice.selectedSourceId,
+                            selectedSourceId = pref.voiceSourceId?.takeIf { id ->
+                                builtInVoiceSources.any { it.id == id } || (options.includeServiceAddresses &&
+                                    pref.customVoiceSources.any { it.id == id && it.portable() })
+                            } ?: curVoice.selectedSourceId,
                             autoFallback = pref.voiceAutoFallback ?: curVoice.autoFallback,
-                            customSources = pref.customVoiceSources
+                            customSources = if (options.includeServiceAddresses)
+                                (curVoice.customSources + pref.customVoiceSources.filter { it.portable() })
+                                    .distinctBy { it.id }.take(MAX_CUSTOM_VOICE_SOURCES) else curVoice.customSources
                         )
                     )
                 }
@@ -169,7 +222,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 // Preserve local API keys, active endpoint, and saved provider key vaults untouched.
                 repository.aiConfig(
                     cur.copy(
-                        customProviders = ai.customProviders,
+                        customProviders = if (options.includeServiceAddresses)
+                            (cur.customProviders + ai.customProviders.filter { portableAddress(it.baseUrl) })
+                                .distinctBy { it.id }.take(CUSTOM_PROVIDER_LIMIT) else cur.customProviders,
                         customModels = ai.customModels,
                         hiddenModels = ai.hiddenModels,
                         modelOverrides = ai.modelOverrides,
@@ -189,7 +244,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                         customExplainInstruction = ai.customExplainInstruction ?: cur.customExplainInstruction,
                         coaches = restoredCoaches,
                         coachNote = ai.coachNote ?: cur.coachNote
-                    )
+                    ).withSeparateProPreferences(ai.separateProIds)
                 )
             }
         }
@@ -207,10 +262,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun export(uri: Uri, options: BackupOptions = exportOptions.value) = transfer {
         val archive = buildArchive(options)
-        val data = Json.encodeToString(archive).toByteArray()
+        val payload = Json.encodeToString(archive)
+        val data = payload.toByteArray()
         require(data.size <= MAX_SIZE)
+        require(decodeBackup(payload).skipped.isEmpty())
         requireNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(data) }
-        notice.value = "学习记录已导出（不含任何 API 密钥），请妥善保管文件。"
+        notice.value = "已导出明文备份。未包含密钥字段和非常规地址，请妥善保管。"
     }
 
     fun read(uri: Uri) = transfer {
@@ -225,9 +282,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             }
             out.toString("UTF-8")
         }
-        val parsed = json.decodeFromString<Archive>(data).also { it.validate() }
+        val (parsed, skipped) = decodeBackup(data)
+        skippedSections.value = skipped
         restoreOptions.value = BackupOptions(
-            includeSkillDrafts = parsed.skillDrafts.isNotEmpty(),
+            includeSkillDrafts = parsed.hasSkillDrafts,
             includePreferences = parsed.preferencesBackup != null,
             includeAiNonSecret = parsed.aiNonSecretBackup != null
         )

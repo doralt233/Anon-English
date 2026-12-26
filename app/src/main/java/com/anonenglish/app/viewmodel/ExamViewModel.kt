@@ -109,7 +109,12 @@ class ExamViewModel(
         ExamMode.TRANSLATION -> listOf(ExamTab.TRANSLATION)
     }
 
-    private val initial = buildInitial(paper, mode, history, draft)
+    private val stored = history?.snapshotOrNull()
+    private val passageIndex = if (history != null && stored != null) paper.passageFor(history, stored) else null
+    val isPractice = stored?.skillPractice == true || passageIndex != null ||
+        (history?.durationSeconds == 0 && mode == ExamMode.LISTENING)
+    private val attemptTitle = history?.paperTitle ?: paper.title
+    private val initial = buildInitial(paper.scopedTo(passageIndex), mode, history, draft)
     private val _state = MutableStateFlow(initial)
     val state = _state.asStateFlow()
     private val _contentState = MutableStateFlow(normalizeContent(initial))
@@ -141,8 +146,7 @@ class ExamViewModel(
                 elapsedSec = draft.elapsed, remainingSec = (mode.durationSec - draft.elapsed).coerceAtLeast(0)
             )
         }
-        val snap = runCatching { json.decodeFromString<ExamAnswersSnapshot>(history.answersJson) }
-            .getOrDefault(ExamAnswersSnapshot())
+        val snap = stored ?: ExamAnswersSnapshot()
         val wReport = snap.writingReport ?: evaluateSubjectiveOffline(paper, Exercise.ESSAY, snap.writingDraft)
         val tReport = snap.translationReport ?: evaluateSubjectiveOffline(paper, Exercise.TRANSLATION, snap.translationDraft)
         val result = scoreExam(
@@ -176,7 +180,7 @@ class ExamViewModel(
 
     fun checkpoint(): ExamDraft? {
         val s = state.value
-        if (s.submitted) return null
+        if (s.submitted || isPractice) return null
         return ExamDraft(s.paper.id, s.mode.name, s.activeTab.name,
             json.encodeToString(ExamAnswersSnapshot(s.answers, s.writingDraft, s.translationDraft)),
             s.elapsedSec, System.currentTimeMillis())
@@ -246,7 +250,7 @@ class ExamViewModel(
         if (cur.gradingSubjective || cur.subjectiveError != null) return
         viewModelScope.coroutineContext.cancelChildren()
         persistedAttempt = false
-        setState(buildInitial(cur.paper, cur.mode, null, draft))
+        setState(buildInitial(cur.paper, cur.mode, null, draft.takeUnless { isPractice }))
     }
 
     fun submit(
@@ -438,12 +442,14 @@ class ExamViewModel(
                 translationDraft = base.translationDraft,
                 writingReport = wReport,
                 translationReport = tReport,
-                aiModel = if (usedOnline) usedModel else ""
+                aiModel = if (usedOnline) usedModel else "",
+                skillPractice = isPractice,
+                passageIndex = passageIndex
             )
             onPersist(
                 ExamAttemptEntity(
                     paperId = base.paper.id,
-                    paperTitle = base.paper.title,
+                    paperTitle = attemptTitle,
                     level = base.paper.examLevel,
                     mode = base.mode.name,
                     correctCount = res.correctCount,

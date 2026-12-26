@@ -249,31 +249,31 @@ class PracticeToolsTest {
         // missing accents fall back to online cache.
         assertEquals(
             SpeechRoute.SYSTEM_EXACT,
-            decideSpeechRoute(Locale.US, "improve", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = true, canUseOnlineCache = true)
+            decideSpeechRoute(Locale.US, "improve", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, tryWordCache = true)
         )
         assertEquals(
             SpeechRoute.ONLINE_CACHE,
-            decideSpeechRoute(Locale.UK, "improve", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = true, canUseOnlineCache = true)
+            decideSpeechRoute(Locale.UK, "improve", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, tryWordCache = true)
         )
         assertEquals(
             SpeechRoute.SYSTEM_EXACT,
-            decideSpeechRoute(Locale.UK, "improve", ttsFailed = false, usAvailable = false, ukAvailable = true, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = true, canUseOnlineCache = true)
+            decideSpeechRoute(Locale.UK, "improve", ttsFailed = false, usAvailable = false, ukAvailable = true, genericEnAvailable = true, zhAvailable = true, tryWordCache = true)
         )
         assertEquals(
             SpeechRoute.ONLINE_CACHE,
-            decideSpeechRoute(Locale.US, "improve", ttsFailed = false, usAvailable = false, ukAvailable = true, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = true, canUseOnlineCache = true)
+            decideSpeechRoute(Locale.US, "improve", ttsFailed = false, usAvailable = false, ukAvailable = true, genericEnAvailable = true, zhAvailable = true, tryWordCache = true)
         )
         assertEquals(
             SpeechRoute.ONLINE_CACHE,
-            decideSpeechRoute(Locale.US, "improve", ttsFailed = true, usAvailable = false, ukAvailable = false, genericEnAvailable = false, zhAvailable = false, onlineFallbackEnabled = true, canUseOnlineCache = true)
+            decideSpeechRoute(Locale.US, "improve", ttsFailed = true, usAvailable = false, ukAvailable = false, genericEnAvailable = false, zhAvailable = false, tryWordCache = true)
         )
         assertEquals(
             SpeechRoute.SYSTEM_FALLBACK,
-            decideSpeechRoute(Locale.UK, "improve", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = false, canUseOnlineCache = true)
+            decideSpeechRoute(Locale.UK, "improve", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, tryWordCache = false)
         )
         assertEquals(
             SpeechRoute.SYSTEM_EXACT,
-            decideSpeechRoute(Locale.CHINA, "改善", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, onlineFallbackEnabled = true, canUseOnlineCache = true)
+            decideSpeechRoute(Locale.CHINA, "改善", ttsFailed = false, usAvailable = true, ukAvailable = false, genericEnAvailable = true, zhAvailable = true, tryWordCache = true)
         )
 
         val fakeMp3 = ByteArray(512).apply {
@@ -330,6 +330,40 @@ class PracticeToolsTest {
             assertEquals("custom_ok", secondHit.sourceId)
         } finally {
             tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test fun wordAudioUsesChosenSourceAndSkipsCachedWordsOnResume() = kotlinx.coroutines.runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("word-audio").toFile()
+        try {
+            val words = wordAudioList(sequenceOf("Improve", " improve ", "中文", "user@example.com", "apple", "can't", "turn off"))
+            assertEquals(listOf("improve", "apple", "can't", "turn off"), words)
+            val source = VoiceSourceOption("test", "local", "", "https://local.invalid/{text}", "https://local.invalid/{text}", builtIn = false)
+            val downloads = mutableListOf<String>()
+            var wifi = true
+            val cache = OnlinePronunciationCache(dir) { url ->
+                downloads += url
+                if (downloads.size == 2) wifi = false
+                ByteArray(270).apply { this[0] = 73; this[1] = 68; this[2] = 51 }
+            }
+            val first = cache.prepareWords(words, Accent.US, source, { wifi }) {}
+            assertTrue(first.interrupted)
+            assertEquals(1, first.ready)
+            assertEquals(1, cache.cachedCount())
+            wifi = true
+            val completed = cache.prepareWords(words, Accent.US, source, { wifi }) {}
+            assertEquals(WordAudioResult(4, false), completed)
+            assertEquals(5, downloads.size)
+            assertTrue(downloads.all { it.startsWith("https://local.invalid/") })
+            assertEquals(1, downloads.count { it.contains("improve") })
+            val offline = cache.prepareWords(words, Accent.US, source, { false }) {}
+            assertEquals(completed, offline)
+            assertEquals(5, downloads.size)
+            assertNull(cache.getOrFetchWithFallback("apple", Accent.UK, listOf(source), allowNetwork = false))
+            assertNotNull(cache.getOrFetchWithFallback("apple", Accent.US, listOf(source), allowNetwork = false))
+            assertTrue(dir.walkTopDown().none { it.extension == "part" })
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

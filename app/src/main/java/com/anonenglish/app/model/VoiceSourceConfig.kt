@@ -96,17 +96,22 @@ data class VoiceSourceConfig(
     }
 }
 
+const val MAX_CUSTOM_VOICE_SOURCES = 12
+private val spokenTextTokens = listOf("{text}", "{word}", "{raw_text}", "{raw_word}")
+
 fun validateVoiceUrlTemplate(template: String): Boolean {
     val trimmed = template.trim()
-    if (trimmed.isEmpty() || trimmed.length > 500) return false
-    if (!trimmed.startsWith("https://", ignoreCase = true) && !trimmed.startsWith("http://", ignoreCase = true)) {
-        return false
-    }
-    if (trimmed.any { it.isISOControl() }) return false
-    val rendered = renderVoiceUrl(trimmed, "improve", Accent.US) ?: return false
-    val parsed = rendered.toHttpUrlOrNull() ?: return false
-    return parsed.scheme.equals("https", true) || parsed.scheme.equals("http", true)
+    if (trimmed.length !in 1..500 || trimmed.any { it.isISOControl() }) return false
+    if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+    val authority = trimmed.substringAfter("://").substringBefore('/').substringBefore('?')
+    if ('{' in authority || '@' in authority || '#' in trimmed) return false
+    if (spokenTextTokens.none { it in trimmed }) return false
+    return renderVoiceUrl(trimmed, "improve", Accent.US) != null
 }
+
+internal fun CustomVoiceSource.valid(): Boolean =
+    id.matches(Regex("[A-Za-z0-9_-]{1,64}")) && builtInVoiceSources.none { it.id == id } &&
+        validateVoiceUrlTemplate(usUrlTemplate) && (ukUrlTemplate.isBlank() || validateVoiceUrlTemplate(ukUrlTemplate))
 
 fun renderVoiceUrl(template: String, text: String, accent: Accent): String? {
     val cleanTemplate = template.trim()
@@ -133,7 +138,7 @@ fun renderVoiceUrl(template: String, text: String, accent: Accent): String? {
         .replace("{locale}", localeCode)
         .replace("{youdao_type}", youdaoType)
     val parsed = result.toHttpUrlOrNull() ?: return null
-    return if (parsed.scheme.equals("https", true) || parsed.scheme.equals("http", true)) {
+    return if (parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty()) {
         parsed.toString()
     } else null
 }
@@ -209,7 +214,7 @@ internal class VoiceSourceStore(private val prefs: SharedPreferences) {
         val rawCustom = prefs.getString(KEY_CUSTOM_SOURCES, null)
         val custom = rawCustom?.let {
             runCatching { json.decodeFromString<List<CustomVoiceSource>>(it) }.getOrNull()
-        }.orEmpty().filter { it.id.isNotBlank() && validateVoiceUrlTemplate(it.usUrlTemplate) }
+        }.orEmpty().filter { it.valid() }.distinctBy { it.id }.take(MAX_CUSTOM_VOICE_SOURCES)
         val config = VoiceSourceConfig(
             selectedSourceId = selected,
             autoFallback = fallback,
@@ -219,11 +224,10 @@ internal class VoiceSourceStore(private val prefs: SharedPreferences) {
         return if (config.selectedSourceId in validIds) config else config.copy(selectedSourceId = "youdao")
     }
 
-    fun save(config: VoiceSourceConfig) {
+    fun save(config: VoiceSourceConfig): Boolean {
         val validCustoms = config.customSources
-            .filter { it.id.isNotBlank() && validateVoiceUrlTemplate(it.usUrlTemplate) }
-            .distinctBy { it.id }
-            .take(12)
+        if (validCustoms.size > MAX_CUSTOM_VOICE_SOURCES || !validCustoms.all { it.valid() } ||
+            validCustoms.distinctBy { it.id }.size != validCustoms.size) return false
         val normalized = config.copy(customSources = validCustoms)
         val validIds = normalized.allSources().map { it.id }.toSet()
         val safeSelected = if (normalized.selectedSourceId in validIds) normalized.selectedSourceId else "youdao"
@@ -236,6 +240,7 @@ internal class VoiceSourceStore(private val prefs: SharedPreferences) {
             edit.remove(KEY_CUSTOM_SOURCES)
         }
         edit.apply()
+        return true
     }
 
     companion object {

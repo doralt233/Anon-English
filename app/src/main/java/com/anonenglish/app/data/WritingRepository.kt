@@ -14,22 +14,7 @@ class WritingRepository(
 ) {
     constructor(config: AiConfig, override: GradePayloadOverride? = null) : this(
         mock = !config.isOnlineReady,
-        api = lazy {
-            ChatWritingApi(
-                baseUrl = config.baseUrl,
-                apiKey = config.apiKey,
-                model = config.model,
-                includeRubric = override?.includeRubric ?: config.includeRubric,
-                includeReference = override?.includeReference ?: config.includeReference,
-                customGradeInstruction = override?.extraInstruction ?: config.customGradeInstruction,
-                customRubricOverride = override?.rubricText,
-                customReferenceOverride = override?.referenceText,
-                reasoningMode = config.reasoningMode,
-                explainMaxTokens = config.explainMaxTokens,
-                gradeMaxTokens = config.gradeMaxTokens,
-                autoContinueOnTruncate = config.autoContinueOnTruncate
-            )
-        }
+        api = lazy { ChatWritingApi.from(config, override) }
     )
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }

@@ -221,14 +221,6 @@ class StudyViewModel(private val repository: StudyRepository) : ViewModel() {
         markRandomCompleted(RandomPoolKind.LESSONS, "lesson_$index")
     }
 
-    fun markSkillReadingCompleted(paperId: String) {
-        markRandomCompleted(RandomPoolKind.readingFor(plan.value.level), paperId)
-    }
-
-    fun markSkillListeningCompleted(paperId: String) {
-        markRandomCompleted(RandomPoolKind.listeningFor(plan.value.level), paperId)
-    }
-
     fun resetRandomPool(kind: RandomPoolKind) {
         repository.resetRandomPool(kind)
         plan.value = plan.value.copy(revision = plan.value.revision + 1)
@@ -301,20 +293,25 @@ class StudyViewModel(private val repository: StudyRepository) : ViewModel() {
 
     fun examPaper(id: String): ExamPaper? = repository.examPaper(id)
 
-    fun saveExamAttempt(attempt: ExamAttemptEntity) {
+    fun saveExamAttempt(attempt: ExamAttemptEntity) = saveSkillAttempt(attempt) {}
+
+    fun saveSkillAttempt(attempt: ExamAttemptEntity, onSaved: (Boolean) -> Unit) {
         // Saving a phrase at the same time must not discard a submitted exam.
         viewModelScope.launch {
-            try {
+            val saved = try {
                 val id = repository.saveExamAttempt(attempt)
                 if (id > 0L) {
                     plan.value = plan.value.copy(revision = plan.value.revision + 1)
                 }
+                id > 0L
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 Log.e("Study", "Cannot store exam", error)
-                message.value = "成绩保存失败，请检查可用空间并重新读取"
+                message.value = "成绩保存失败，请检查可用空间后重试"
+                false
             }
+            onSaved(saved)
         }
     }
 

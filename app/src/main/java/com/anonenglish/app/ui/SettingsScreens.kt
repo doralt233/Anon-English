@@ -1,6 +1,7 @@
 package com.anonenglish.app.ui
 
 import android.content.Context
+import com.anonenglish.app.data.onWifi
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -259,19 +260,9 @@ fun SettingsHubScreen(
 
     SettingsScaffold(
         title = "设置",
-        subtitle = "分块管理外观、发音、听力缓存、学习计划与数据",
+        subtitle = "外观、语音、学习计划与数据",
         back = back
     ) {
-        // Quick status strip so users see key active settings at a glance without clutter.
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            StatusPill("${style.title} · ${themeMode.title}")
-            StatusPill("${accent.label} · ${if (voiceDiag.onlineEnabled) voiceDiag.selectedSourceName else "仅系统语音"}")
-            StatusPill(if (aiConfig.isOnlineReady) "AI 在线" else "AI 离线模拟")
-        }
-
         Column {
             SettingsSectionHeader("个性与体验")
             SettingsGroupCard {
@@ -493,7 +484,7 @@ fun AppearanceSettingsScreen(
                             ) {
                                 Text(
                                     mode.title,
-                                    color = if (selected) Color.White else Muted,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else Muted,
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -633,6 +624,7 @@ fun AppearanceSettingsScreen(
 
 @Composable
 fun AudioSettingsScreen(
+    state: StudyState,
     accent: Accent,
     changeAccent: (Accent) -> Unit,
     speech: EnglishSpeech,
@@ -669,11 +661,18 @@ fun AudioSettingsScreen(
                 SettingsRowDivider()
                 SettingsSwitchRow(
                     title = "系统缺失时使用联网缓存发音",
-                    subtitle = "系统具备目标口音时优先用系统语音；缺少该口音时联网获取并缓存到本机，背词自动静默预载下一张词卡。",
+                    subtitle = "优先使用系统语音。缺少对应口音时，允许联网获取和预载词卡。关闭后仍可播放本机已缓存的发音。",
                     checked = diag.onlineEnabled,
                     tag = "toggleOnlinePronunciation",
                     onCheckedChange = speech::setOnlinePronunciationEnabled
                 )
+            }
+        }
+
+        Column {
+            SettingsSectionHeader("离线单词发音")
+            SettingsGroupCard {
+                WordAudioPanel(state, accent, speech, diag)
             }
         }
 
@@ -765,11 +764,12 @@ fun AudioSettingsScreen(
                                     showAddSourceDialog = true
                                 },
                                 shape = RoundedCornerShape(12.dp),
+                                enabled = diag.customSources.size < MAX_CUSTOM_VOICE_SOURCES,
                                 modifier = Modifier.weight(1f).testTag("addCustomVoiceSource")
                             ) {
                                 Icon(Glyphs.Plus, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("添加自定义发音源", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(if (diag.customSources.size >= MAX_CUSTOM_VOICE_SOURCES) "已达 12 个上限，可编辑或删除" else "添加自定义发音源", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             }
                         }
                     }
@@ -969,7 +969,7 @@ private fun CustomVoiceSourceEditorCard(
             ) { Text("取消", fontSize = 12.5.sp) }
         }
         Text(
-            "输入返回音频流（MP3/OGG/WAV）的 HTTP(S) 模板。可用占位符：{text}、{accent}(us/uk)、{locale}(en-US/en-GB)、{youdao_type}(2/1)。",
+            "使用 HTTPS 音频地址，包含 {text} 或 {word}。可用 {accent}、{locale}、{youdao_type} 指定口音。最多保存 12 个。",
             fontSize = 12.sp,
             color = Muted,
             lineHeight = 17.sp
@@ -1017,11 +1017,11 @@ private fun CustomVoiceSourceEditorCard(
             Button(
                 onClick = withFeedback {
                     if (!validateVoiceUrlTemplate(usUrl)) {
-                        error = "美音 / 通用 URL 模板无效，请填写合法的 http:// 或 https:// 地址。"
+                        error = "请填写包含 {text} 或 {word} 的 HTTPS 地址。"
                         return@withFeedback
                     }
                     if (ukUrl.isNotBlank() && !validateVoiceUrlTemplate(ukUrl)) {
-                        error = "英音 URL 模板无效，请留空或填写合法地址。"
+                        error = "英音请留空或填写包含 {text} 或 {word} 的 HTTPS 地址。"
                         return@withFeedback
                     }
                     val ok = onSave(
@@ -1054,6 +1054,8 @@ fun ListeningCacheSettingsScreen(
     var tab by rememberSaveable(initialLevel) { mutableIntStateOf(if (initialLevel == Level.CET6) 1 else 0) }
     var loadingCatalog by remember { mutableStateOf(overview.tracks.isEmpty()) }
     var confirmClearAll by remember { mutableStateOf(false) }
+    var confirmBatch by remember { mutableStateOf(false) }
+    var onlyWifi by rememberSaveable { mutableStateOf(true) }
 
     LaunchedEffect(manager) {
         withContext(Dispatchers.IO) {
@@ -1096,7 +1098,10 @@ fun ListeningCacheSettingsScreen(
                         overview = overview,
                         activeLevel = activeLevel,
                         levelPendingCount = levelPendingCount,
-                        onDownloadLevelAll = { manager.downloadAllForLevel(activeLevel) },
+                        onDownloadLevelAll = {
+                            if (activeLevel in overview.batchLevels) manager.cancelBatch(activeLevel)
+                            else confirmBatch = true
+                        },
                         onRequestClearAll = { confirmClearAll = true }
                     )
                 }
@@ -1128,6 +1133,42 @@ fun ListeningCacheSettingsScreen(
         }
     }
 
+    if (confirmBatch) {
+        val pending = visibleTracks.filter {
+            it.status == TrackCacheStatus.NOT_DOWNLOADED || it.status == TrackCacheStatus.FAILED
+        }
+        val estimate = pending.sumOf { it.estimateBytes }
+        val free = remember { context.filesDir.usableSpace }
+        var wifiMissing by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { confirmBatch = false },
+            title = { Text("下载${activeLevel.title}听力") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("${pending.size} 条录音，预计需要 ${formatStorageBytes(estimate)}。共享录音只下载一次。")
+                    Text("本机可用 ${formatStorageBytes(free)}", color = Muted)
+                    Row(Modifier.fillMaxWidth().clickable { onlyWifi = !onlyWifi; wifiMissing = false },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = onlyWifi, onCheckedChange = null, modifier = Modifier.size(48.dp))
+                        Text("仅在 Wi-Fi 下下载")
+                    }
+                    if (free < estimate) Text("可用空间不足，请先清理存储。", color = DangerInk)
+                    if (wifiMissing) Text("未连接 Wi-Fi，请连接后重试。", color = DangerInk)
+                    if (!onlyWifi) Text("可能使用移动数据。", color = Muted)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = free >= estimate && pending.isNotEmpty(), onClick = withFeedback {
+                    wifiMissing = onlyWifi && !context.onWifi()
+                    if (!wifiMissing) {
+                        manager.downloadAllForLevel(activeLevel, onlyWifi)
+                        confirmBatch = false
+                    }
+                }) { Text("开始下载") }
+            },
+            dismissButton = { TextButton(onClick = { confirmBatch = false }) { Text("取消") } }
+        )
+    }
     if (confirmClearAll) {
         AlertDialog(
             onDismissRequest = { confirmClearAll = false },
@@ -1178,14 +1219,14 @@ private fun ListeningCacheOverviewCard(
                 }
             }
             Text(
-                "仅在你手动点击下载时才会缓存到本地，不会偷偷消耗流量；共用音频的套卷只保存一份文件。",
+                "同一录音只保存一次。下载后可在精听和模考中离线播放。",
                 fontSize = 12.sp,
                 color = Muted,
                 lineHeight = 17.sp
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(
-                    enabled = levelPendingCount > 0,
+                    enabled = levelPendingCount > 0 || activeLevel in overview.batchLevels,
                     onClick = withFeedback(onDownloadLevelAll),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f).testTag("downloadAllListening")
@@ -1193,11 +1234,13 @@ private fun ListeningCacheOverviewCard(
                     Icon(Glyphs.Download, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (levelPendingCount > 0) "下载${activeLevel.title}全部($levelPendingCount)" else "${activeLevel.title}已全部缓存",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        when {
+                            activeLevel in overview.batchLevels -> "停止批量下载"
+                            levelPendingCount > 0 -> "下载${activeLevel.title}全部($levelPendingCount)"
+                            else -> "${activeLevel.title}已缓存"
+                        },
+                        fontSize = 13.sp, lineHeight = 18.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
                 OutlinedButton(
@@ -1243,7 +1286,7 @@ private fun ListeningTrackCacheRow(
                     )
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(track.title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.title, fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         when (track.status) {
                             TrackCacheStatus.DOWNLOADED -> "已离线缓存 · ${formatStorageBytes(track.fileSizeBytes)}"
@@ -1255,7 +1298,7 @@ private fun ListeningTrackCacheRow(
                                 }
                             }
                             TrackCacheStatus.FAILED -> track.errorMessage ?: "下载失败，点击重试"
-                            TrackCacheStatus.NOT_DOWNLOADED -> track.subtitle
+                            TrackCacheStatus.NOT_DOWNLOADED -> if (track.estimateBytes > 0L) "约 ${formatStorageBytes(track.estimateBytes)} · 25 题" else track.subtitle
                         },
                         fontSize = 12.sp,
                         color = when (track.status) {
@@ -1427,6 +1470,7 @@ fun BackupSettingsScreen(
     val notice by vm.notice.collectAsStateWithLifecycle()
     val exportOpts by vm.exportOptions.collectAsStateWithLifecycle()
     val restoreOpts by vm.restoreOptions.collectAsStateWithLifecycle()
+    val skipped by vm.skippedSections.collectAsStateWithLifecycle()
 
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         uri?.let { vm.export(it, exportOpts) }
@@ -1437,7 +1481,7 @@ fun BackupSettingsScreen(
 
     SettingsScaffold(
         title = "数据备份与恢复",
-        subtitle = "本地 JSON 导出与迁移，绝不包含任何 API 密钥",
+        subtitle = "本地 JSON 迁移，默认不导出服务地址",
         back = back
     ) {
         Column {
@@ -1450,7 +1494,7 @@ fun BackupSettingsScreen(
                         lineHeight = 20.sp
                     )
                     Text(
-                        "安全说明：JSON 文件包含作文原文，未加密，请妥善保管；程序会严格过滤并排除各家 API Key，不会导出任何密钥。",
+                        "备份未加密，可能包含作文、备注和提示词。密钥字段不参与导出，请先检查自行填写的内容。",
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                         color = Muted
@@ -1467,7 +1511,7 @@ fun BackupSettingsScreen(
                 SettingsRowDivider()
                 BackupCheckRow(
                     title = "界面与发音偏好",
-                    subtitle = "主题色、暗色模式、字体字色字号、每日练词数与自定义发音源",
+                    subtitle = "主题、字体、每日练词数、口音和发音偏好",
                     checked = exportOpts.includePreferences,
                     tag = "backupOpt_preferences",
                     onToggle = { vm.setExportOptions(exportOpts.copy(includePreferences = it)) }
@@ -1475,11 +1519,21 @@ fun BackupSettingsScreen(
                 SettingsRowDivider()
                 BackupCheckRow(
                     title = "AI 自定义模型备注与参数（不含密钥）",
-                    subtitle = "自定义供应商地址、模型备注名、隐藏列表、参数覆盖与提示词开关",
+                    subtitle = "模型备注、隐藏列表、参数与自定义提示词",
                     checked = exportOpts.includeAiNonSecret,
                     tag = "backupOpt_aiNonSecret",
                     onToggle = { vm.setExportOptions(exportOpts.copy(includeAiNonSecret = it)) }
                 )
+                if (exportOpts.includePreferences || exportOpts.includeAiNonSecret) {
+                    SettingsRowDivider()
+                    BackupCheckRow(
+                        title = "额外导出自定义服务地址",
+                        subtitle = "仅导出常规 HTTPS 路径。含凭据或非常规参数的地址会跳过，导出前请检查域名。",
+                        checked = exportOpts.includeServiceAddresses,
+                        tag = "backupOpt_endpoints",
+                        onToggle = { vm.setExportOptions(exportOpts.copy(includeServiceAddresses = it)) }
+                    )
+                }
             }
         }
 
@@ -1503,19 +1557,31 @@ fun BackupSettingsScreen(
     }
 
     pending?.let { archive ->
-        val hasDrafts = archive.skillDrafts.isNotEmpty()
+        val hasDrafts = archive.hasSkillDrafts
         val hasPrefs = archive.preferencesBackup != null
         val hasAi = archive.aiNonSecretBackup != null
         AlertDialog(
             onDismissRequest = { vm.pending.value = null },
             title = { Text("替换本机学习记录？") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (skipped.isNotEmpty()) {
+                        Text("已跳过无法恢复的${skipped.joinToString("、")}。其余记录可正常恢复。", color = DangerInk)
+                    }
                     Text(
                         "备份包含 ${archive.progress.size} 条学习进度、${archive.mistakes.size} 个生词、${archive.skippedWords.size} 个已跳过熟词和 ${archive.attempts.size} 份答卷。恢复会覆盖当前记录，建议先导出本机备份。",
                         fontSize = 13.5.sp,
                         lineHeight = 20.sp
                     )
+                    if (archive.hasServiceAddresses && (restoreOpts.includePreferences || restoreOpts.includeAiNonSecret)) {
+                        BackupCheckRow(
+                            title = "导入自定义服务地址",
+                            subtitle = "只导入可信来源，保留本机同名配置和密钥。",
+                            checked = restoreOpts.includeServiceAddresses,
+                            tag = "restoreOpt_endpoints",
+                            onToggle = { vm.setRestoreOptions(restoreOpts.copy(includeServiceAddresses = it)) }
+                        )
+                    }
                     if (hasDrafts || hasPrefs || hasAi) {
                         HorizontalDivider(color = Line)
                         Text("同时恢复备份内的可选状态：", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = AccentColor)
@@ -1530,7 +1596,7 @@ fun BackupSettingsScreen(
                                     checked = restoreOpts.includeSkillDrafts,
                                     onCheckedChange = { vm.setRestoreOptions(restoreOpts.copy(includeSkillDrafts = it)) }
                                 )
-                                Text("听说读写答题草稿（${archive.skillDrafts.size} 项）", fontSize = 13.sp)
+                                Text(if (archive.skillDrafts.isEmpty()) "清空本机听说读写草稿（备份为空）" else "听说读写答题草稿", fontSize = 13.sp)
                             }
                         }
                         if (hasPrefs) {

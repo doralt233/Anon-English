@@ -17,6 +17,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.LocalDate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -57,6 +64,31 @@ class UpgradeTest {
         val rows = mutableListOf<ExamAttemptEntity>()
         vm.submit(onPersist = { rows.add(it) })
         return rows.single()
+    }
+
+    @Test fun untimedPracticeNeverClearsAnExamDraft() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(app, StudyDatabase::class.java).build()
+        try {
+            val passage = paper.careful.last()
+            val read = passage.questions.first()
+            val listen = paper.listening.allQuestions.first()
+            val practice = listOf(
+                com.anonenglish.app.ui.buildSkillReadingAttempt(paper, passage, mapOf(read.no to read.answer))!!,
+                com.anonenglish.app.ui.buildSkillListeningAttempt(paper, mapOf(listen.no to listen.answer))!!
+            )
+            for (row in practice) {
+                val exam = ExamViewModel(paper, ExamMode.fromName(row.mode))
+                exam.choose(if (row.mode == ExamMode.CAREFUL.name) read.no else listen.no, "A")
+                val draft = exam.checkpoint()!!
+                db.library().keep(draft)
+                db.studyDao().saveAttempt(row)
+                assertEquals(draft, db.library().export().drafts.single())
+                val rows = mutableListOf<ExamAttemptEntity>()
+                exam.submit(onPersist = { rows.add(it) })
+                db.studyDao().saveAttempt(rows.single())
+                assertTrue(db.library().export().drafts.isEmpty())
+            }
+        } finally { db.close() }
     }
 
     @Test fun resumeAndRestoreAreAtomic() = runBlocking {
@@ -387,13 +419,14 @@ class UpgradeTest {
         )
 
         val vm = LibraryViewModel(app)
-        val archive = vm.buildArchive(BackupOptions(includeSkillDrafts = true, includePreferences = true, includeAiNonSecret = true))
+        val archive = vm.buildArchive(BackupOptions(includeSkillDrafts = true, includePreferences = true, includeAiNonSecret = true, includeServiceAddresses = true))
         archive.validate()
         val serialized = Json.encodeToString(archive)
         assertFalse("Exported backup must NEVER contain API keys", serialized.contains(secretKey))
         assertTrue(archive.skillDrafts.containsKey("CET4/reading/answers/cet4-202506-1#0"))
         assertEquals("DARK", archive.preferencesBackup?.themeMode)
         assertEquals("custom_voice_1", archive.preferencesBackup?.voiceSourceId)
+        assertTrue(archive.aiNonSecretBackup!!.separateProIds)
         assertEquals("我的主力备注", archive.aiNonSecretBackup?.customModels?.get("openai")?.single()?.label)
 
         // Mutate local state while keeping a local API key, then restore and verify both recovery & key preservation.
@@ -406,7 +439,7 @@ class UpgradeTest {
 
         val parser = Json { ignoreUnknownKeys = true }
         val decoded = parser.decodeFromString<Archive>(serialized)
-        vm.applyArchive(decoded, BackupOptions(includeSkillDrafts = true, includePreferences = true, includeAiNonSecret = true))
+        vm.applyArchive(decoded, BackupOptions(includeSkillDrafts = true, includePreferences = true, includeAiNonSecret = true, includeServiceAddresses = true))
 
         assertEquals(ThemeMode.DARK, repo.themeMode())
         assertEquals(25, repo.dailyGoal())
@@ -414,6 +447,145 @@ class UpgradeTest {
         assertEquals("我的主力备注", repo.aiConfig().customModels["openai"]?.single()?.label)
         assertEquals("custom_voice_1", voiceStore.load().selectedSourceId)
         assertTrue(SkillDrafts(skillPrefs, "CET4", "reading").hasDraft("cet4-202506-1#0"))
+    }
+
+    @Test fun backupIsRecoverableWithoutServiceCredentialsOrOptionalSettings() = runBlocking {
+        val vm = LibraryViewModel(app)
+        val prefs = app.getSharedPreferences("skill_drafts", 0)
+        prefs.edit().clear().commit()
+        val voice = VoiceSourceStore(app.getSharedPreferences("voice", 0))
+        val config = VoiceSourceConfig("test", true, listOf(CustomVoiceSource("test", "自建",
+            "https://example.invalid/tts?q={text}&access_token=voiceMarker")))
+        assertTrue(voice.save(config))
+        val repo = (app as AnonApplication).repository
+        val ai = AiConfig().addCustomProvider("test", "https://example.invalid/v1/?key=aiMarker", "test")
+        repo.aiConfig(ai.copy(apiKey = "secretMarker", customExplainInstruction = "x".repeat(4001)))
+        for (optIn in listOf(false, true)) {
+            val archive = vm.buildArchive(BackupOptions(includeServiceAddresses = optIn))
+            val encoded = Json.encodeToString(archive)
+            assertFalse(encoded.contains("Marker"))
+            assertEquals(4000, archive.aiNonSecretBackup!!.customExplainInstruction!!.length)
+            assertTrue(decodeBackup(encoded).skipped.isEmpty())
+            val old = archive.copy(aiNonSecretBackup = archive.aiNonSecretBackup!!.copy(customGradeInstruction = "p".repeat(4001)))
+            val recovered = decodeBackup(Json.encodeToString(old))
+            assertEquals(listOf("AI 设置"), recovered.skipped)
+            assertNull(recovered.archive.aiNonSecretBackup)
+            assertNotNull(recovered.archive.preferencesBackup)
+            assertTrue(runCatching { decodeBackup(Json.encodeToString(old.copy(format = "invalid"))) }.isFailure)
+        }
+        assertFalse(portableAddress("https://example.invalid/privateToken/v1"))
+        assertFalse(portableAddress("https://user:pass@example.invalid/v1"))
+        assertTrue(portableAddress("https://example.invalid/v1/"))
+        val empty = vm.buildArchive(BackupOptions())
+        val drafts = SkillDrafts(prefs, "CET4", "reading")
+        drafts.save("cet4-202506-1#0", mapOf(46 to "B"))
+        vm.applyArchive(empty.copy(skillDraftsIncluded = false), BackupOptions())
+        assertTrue(drafts.hasDraft("cet4-202506-1#0"))
+        vm.applyArchive(empty, BackupOptions())
+        assertFalse(drafts.hasDraft("cet4-202506-1#0"))
+        assertEquals("test", voice.load().selectedSourceId)
+        assertEquals("secretMarker", repo.aiConfig().apiKey)
+    }
+
+    @Test fun voiceEditsInvalidateOldCacheAndLimitDoesNotResetSelection() {
+        assertFalse(validateVoiceUrlTemplate("http://example.invalid/?text={word}"))
+        assertFalse(validateVoiceUrlTemplate("https://example.invalid/speak"))
+        assertTrue(validateVoiceUrlTemplate("https://example.invalid/tts?q={text}"))
+        val store = VoiceSourceStore(app.getSharedPreferences("voice-test", 0))
+        val entries = (1..13).map { CustomVoiceSource("custom_$it", "voice$it", "https://example.invalid/$it/{text}") }
+        assertTrue(store.save(VoiceSourceConfig("custom_12", true, entries.take(12))))
+        assertFalse(store.save(VoiceSourceConfig("custom_13", true, entries)))
+        assertEquals("custom_12", store.load().selectedSourceId)
+        val root = java.nio.file.Files.createTempDirectory("source-test").toFile()
+        try {
+            val calls = mutableListOf<String>()
+            val cache = com.anonenglish.app.ui.OnlinePronunciationCache(root) {
+                calls += it
+                ByteArray(512).also { b -> "ID3".toByteArray().copyInto(b) }
+            }
+            val first = store.load().selectedSource()
+            val second = first.copy(usUrlTemplate = "https://example.invalid/changed/{word}")
+            for (source in listOf(first, first, second, second)) {
+                assertNotNull(cache.getOrFetchWithFallback("choice", Accent.US, listOf(source)))
+            }
+            assertEquals(2, calls.size)
+            assertTrue("changed" in calls.last())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun damagedAudioMustDecodeBeforeItCanBePublishedOffline() = runBlocking {
+        val root = java.nio.file.Files.createTempDirectory("cache-probe").toFile()
+        val bytes = ByteArray(32768).also { "ID3".toByteArray().copyInto(it) }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("ok").body(bytes.toResponseBody()).build()
+        }.build()
+        val attempts = AtomicInteger()
+        val mgr = ListeningAudioCacheManager(app, root, client) { temp ->
+            assertEquals("part", temp.extension)
+            assertEquals(bytes.size.toLong(), temp.length())
+            if (attempts.incrementAndGet() == 1) canDecodeListeningMp3(temp) else true
+        }
+        try {
+            mgr.ensureCatalogLoaded(papers, emptyList())
+            val url = papers.first().listening.audioUrl
+            mgr.download(url)
+            kotlinx.coroutines.withTimeout(5000) { mgr.overview.first { it.activeDownloads == 0 } }
+            assertEquals(TrackCacheStatus.FAILED, mgr.overview.value.tracks.first().status)
+            assertTrue(mgr.overview.value.tracks.first().errorMessage.orEmpty().contains("解码"))
+            assertFalse(mgr.isCached(url))
+            assertTrue(root.listFiles().orEmpty().isEmpty())
+            mgr.download(url)
+            kotlinx.coroutines.withTimeout(5000) { mgr.overview.first { it.activeDownloads == 0 } }
+            assertEquals(TrackCacheStatus.DOWNLOADED, mgr.overview.value.tracks.first().status)
+            assertTrue(mgr.isCached(url))
+            assertEquals(2, attempts.get())
+        } finally {
+            mgr.clearAll()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun cancelledDownloadCannotStealOrPublishRetry() {
+        val started = List(2) { CountDownLatch(1) }
+        val release = List(2) { CountDownLatch(1) }
+        val finished = List(2) { CountDownLatch(1) }
+        val count = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val idx = count.getAndIncrement()
+            started[idx].countDown()
+            release[idx].await(5, TimeUnit.SECONDS)
+            val bytes = ByteArray(32768).also { "ID3".toByteArray().copyInto(it) }
+            finished[idx].countDown()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("ok").body(bytes.toResponseBody()).build()
+        }.build()
+        val root = java.nio.file.Files.createTempDirectory("cache-race").toFile()
+        val mgr = ListeningAudioCacheManager(app, root, client)
+        try {
+            mgr.ensureCatalogLoaded(papers, emptyList())
+            val url = papers.first().listening.audioUrl
+            mgr.download(url)
+            assertTrue(started[0].await(3, TimeUnit.SECONDS))
+            mgr.cancel(url)
+            mgr.download(url)
+            assertTrue(started[1].await(3, TimeUnit.SECONDS))
+            release[0].countDown()
+            assertTrue(finished[0].await(3, TimeUnit.SECONDS))
+            repeat(100) { if (client.dispatcher.runningCallsCount() > 1) Thread.sleep(5) }
+            assertEquals(1, mgr.overview.value.activeDownloads)
+            mgr.cancel(url)
+            release[1].countDown()
+            assertTrue(finished[1].await(3, TimeUnit.SECONDS))
+            repeat(100) { if (client.dispatcher.runningCallsCount() > 0) Thread.sleep(5) }
+            assertEquals(0, mgr.overview.value.activeDownloads)
+            assertEquals(TrackCacheStatus.NOT_DOWNLOADED, mgr.overview.value.tracks.first().status)
+            assertFalse(mgr.isCached(url))
+        } finally {
+            release.forEach { it.countDown() }
+            mgr.clearAll()
+            root.deleteRecursively()
+        }
     }
 
     @Test fun listeningCacheManagerDeduplicatesFourteenTracks() {

@@ -1,7 +1,11 @@
 package com.anonenglish.app.ui
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +25,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -58,7 +65,7 @@ fun DrillScreen(
         "drill-focus-${study.level}-${initialMode.name}-${focusedReason?.name}-${focusedWords.map { it.id }.joinToString(",")}"
     } else "drill-${study.level}-${study.today}"
     val vm: DrillViewModel = viewModel(key = vmKey) {
-        DrillViewModel(study.round.practiceDeck, focusedWords = focusedWords, initialMode = initialMode)
+        DrillViewModel(study.round.practiceDeck, focusedWords = focusedWords, initialMode = initialMode, prepareInBackground = true)
     }
     val state by vm.state.collectAsStateWithLifecycle()
     val library = LocalLibrary.current
@@ -117,23 +124,25 @@ fun DrillScreen(
     BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
         contentAlignment = Alignment.TopCenter) {
         val compact = maxHeight < 400.dp && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val short = maxHeight < 580.dp || LocalDensity.current.fontScale > 1.18f
         Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().fillMaxHeight().padding(horizontal = 16.dp)) {
             if (!compact) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(vertical = if (short) 0.dp else 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = withFeedback(back)) {
                         Icon(Glyphs.Arrow, "返回背单词", Modifier.rotate(180f))
                     }
-                    Text(focusedTitle ?: "选词默写", Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(focusedTitle ?: "选词默写", Modifier.weight(1f), fontSize = if (short) 18.sp else 22.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
                     Text(
                         when {
                             focusedTitle != null -> "${study.level.title} · 针对练"
+                            state.randomBatch && !state.retry -> "随机练习"
                             state.retry -> "${study.level.title} · 错题重练"
                             else -> "${study.level.title} · 第 ${state.group + 1} 组"
                         },
                         Modifier.clip(CircleShape).background(SoftAccent)
                             .clickable(enabled = vm.groupCount > 1, onClick = withFeedback { groupPicker = true })
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        color = AccentColor, fontSize = 14.sp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        color = AccentColor, fontSize = if (short) 12.sp else 14.sp, lineHeight = 18.sp)
                 }
                 if (!vm.isFocused) {
                     Segment(DrillMode.entries.map { it.label }, state.mode.ordinal) {
@@ -141,6 +150,10 @@ fun DrillScreen(
                         vm.select(DrillMode.entries[it])
                     }
                 }
+            }
+            if (state.preparing) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 16.dp))
+                return@Column
             }
             if (question == null) {
                 LaunchedEffect(state.finished, state.answers.size) {
@@ -165,7 +178,7 @@ fun DrillScreen(
                 )
                 return@Column
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth().padding(vertical = if (short) 4.dp else 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("第 ${state.index + 1} / ${state.questions.size} 题", color = Muted, fontSize = 14.sp)
                 Text("答对 ${state.correct} 题", color = AccentColor, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
@@ -180,9 +193,9 @@ fun DrillScreen(
                 LaunchedEffect(answered) {
                     if (answered) scroll.animateScrollTo(scroll.maxValue)
                 }
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PromptCard(question, state.mode, accent, compact, speech::speak)
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = if (short) 8.dp else 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (short) 8.dp else 12.dp)) {
+                    PromptCard(question, state.mode, accent, compact || short && !state.mode.typing, speech::speak)
                     if (state.mode.typing) {
                         if (!answered) {
                             OutlinedTextField(value = state.draft, onValueChange = vm::type,
@@ -254,7 +267,7 @@ private fun PromptCard(q: DrillQuestion, mode: DrillMode, accent: Accent, compac
                 Modifier.padding(vertical = if (compact) 2.dp else 10.dp), textAlign = TextAlign.Center,
                 fontSize = if (mode == DrillMode.EN_ZH) 32.sp else 24.sp, lineHeight = 36.sp,
                 fontWeight = FontWeight.Bold)
-            if (mode != DrillMode.ZH_EN && mode != DrillMode.DICTATION && !compact) {
+            if (mode == DrillMode.EN_ZH || mode == DrillMode.SPELL && !compact) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(if (mode == DrillMode.SPELL) "${word.english.length} 个字母"
                         else if (accent == Accent.UK) word.ukPhonetic.ifBlank { word.phonetic } else word.phonetic,
@@ -274,8 +287,10 @@ private fun Choice(i: Int, option: WordPair, s: DrillState, enabled: Boolean, se
     val ink = when { correct -> rightInk; wrong -> wrongInk; else -> MaterialTheme.colorScheme.onSurface }
     val fill = when { correct -> SuccessBg; wrong -> DangerBg; else -> CardSurface }
     Surface(onClick = withFeedback(select), enabled = enabled, shape = RoundedCornerShape(18.dp),
-        color = fill, contentColor = ink, modifier = Modifier.fillMaxWidth().testTag("option$i")) {
-        Row(Modifier.heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+        color = fill, contentColor = ink,
+        border = BorderStroke(1.dp, if (correct || wrong) ink.copy(alpha = 0.44f) else Line),
+        modifier = Modifier.fillMaxWidth().testTag("option$i")) {
+        Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(32.dp).background(if (correct || wrong) CardSurface else SoftAccent, CircleShape),
                 contentAlignment = Alignment.Center) {
@@ -286,6 +301,26 @@ private fun Choice(i: Int, option: WordPair, s: DrillState, enabled: Boolean, se
             if (correct) Icon(Glyphs.Check, "正确选项", tint = rightInk)
             if (wrong) Icon(Glyphs.Close, "误选", tint = wrongInk)
         }
+    }
+}
+
+@Composable
+private fun SpellingContrast(target: String, chosen: String) {
+    val start = target.commonPrefixWith(chosen, ignoreCase = true).length
+    val end = target.drop(start).commonSuffixWith(chosen.drop(start), ignoreCase = true).length
+    if (start + end < 2) return
+    fun contrast(word: String, highlight: Color) = buildAnnotatedString {
+        append(word.take(start))
+        withStyle(SpanStyle(color = highlight, fontWeight = FontWeight.ExtraBold)) {
+            append(word.substring(start, word.length - end))
+        }
+        append(word.takeLast(end))
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(12.dp))
+        .background(SoftAccent).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(contrast(chosen, wrongInk), Modifier.weight(1f), color = Muted, fontSize = 17.sp)
+        Text(" → ", color = Muted)
+        Text(contrast(target, rightInk), Modifier.weight(1f), color = Muted, fontSize = 17.sp)
     }
 }
 
@@ -303,20 +338,29 @@ private fun Feedback(
     val selected = q.options.find { it.english == answer }
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (good) "答对了" else "再记一次", Modifier.weight(1f), fontWeight = FontWeight.Bold,
+            Text(if (good) "答对了" else "再记一次", Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, fontWeight = FontWeight.Bold,
                 color = if (good) rightInk else wrongInk, fontSize = 18.sp)
             SpeakButton("朗读答案") { speak(q.word.english) }
         }
         if (!good) {
-            Text(if (s.mode == DrillMode.SPELL) "你的拼写  $answer" else "你选了  $answer · ${selected?.chinese}",
+            Text(if (s.mode.typing) "你的拼写  $answer" else "你选了  $answer · ${selected?.chinese}",
                 color = wrongInk, lineHeight = 23.sp)
             Spacer(Modifier.height(6.dp))
         }
         Text("${q.target.english}  ·  ${q.target.chinese}", color = rightInk, fontWeight = FontWeight.Bold,
             fontSize = 17.sp, lineHeight = 25.sp)
-        Spacer(Modifier.height(10.dp))
-        Text(q.word.example, lineHeight = 23.sp)
-        Text(q.word.translation, color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
+        val rawMeaning = q.word.meaning.removePrefix("${q.word.partOfSpeech} ")
+        if (rawMeaning != q.target.chinese) {
+            Text(rawMeaning, color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
+        }
+        if (!good && s.mode == DrillMode.ZH_EN && selected != null) {
+            SpellingContrast(q.target.english, selected.english)
+        }
+        if (q.word.example.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(q.word.example, lineHeight = 23.sp)
+            Text(q.word.translation, color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
+        }
         if (!good) {
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Line)
             MistakeReasonPicker(

@@ -184,7 +184,8 @@ class StudyFlowTest : StudyFlowTestBase() {
         ui.onNodeWithTag("dailyGoalPreset_20").performClick()
         await("20 词 / 天").assertIsDisplayed()
         await("保存").performClick()
-        await("  /  20 词").assertIsDisplayed()
+        ui.waitUntil(5_000) { ui.onAllNodes(hasTestTag("dailyGoalValue") and hasText("20 词", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("dailyGoalValue").assertTextContains("20 词", substring = true).assertIsDisplayed()
         await("开始背词").performClick()
         await("已学 0 / 20").assertIsDisplayed()
     }

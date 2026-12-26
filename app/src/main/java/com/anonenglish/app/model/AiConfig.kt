@@ -4,6 +4,11 @@ import com.anonenglish.app.BuildConfig
 import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+const val AI_PROMPT_LIMIT = 4000
+const val COACH_NOTE_LIMIT = 400
+const val CUSTOM_PROVIDER_LIMIT = 30
+const val MODEL_GROUP_LIMIT = 60
+
 data class AiModelOption(
     val id: String,
     val label: String,
@@ -73,7 +78,15 @@ val aiProviderPresets: List<AiProviderPreset> = listOf(
         models = listOf(
             AiModelOption("qwen4-max", "Qwen4-Max", "旗舰主力"),
             AiModelOption("qwen3.8-max", "Qwen3.8-Max", "长文本批改"),
-            AiModelOption("qwen3.8-flash", "Qwen3.8-Flash", "快速轻量")
+            AiModelOption("qwen3.8-flash", "Qwen3.8-Flash", "快速轻量"),
+            AiModelOption("kimi-k3.1-pro", "Kimi K3.1 Pro", "百炼部署 · 可关闭思考"),
+            AiModelOption("kimi-k3", "Kimi K3", "百炼部署 · 可关闭思考"),
+            AiModelOption("kimi-k2.6", "Kimi K2.6", "百炼部署 · 默认不思考"),
+            AiModelOption("kimi-k2.7-code", "Kimi K2.7 Code", "百炼部署 · 始终思考"),
+            AiModelOption("kimi/kimi-k3.1-pro", "Kimi K3.1 Pro", "月之暗面直供 · 始终思考"),
+            AiModelOption("kimi/kimi-k3.1-pro-highspeed", "Kimi K3.1 高速", "月之暗面直供 · 始终思考"),
+            AiModelOption("kimi/kimi-k3", "Kimi K3", "月之暗面直供 · 始终思考"),
+            AiModelOption("kimi/kimi-k2.6", "Kimi K2.6", "月之暗面直供 · 默认思考")
         )
     ),
     AiProviderPreset(
@@ -96,7 +109,10 @@ val aiProviderPresets: List<AiProviderPreset> = listOf(
         models = listOf(
             AiModelOption("kimi-k3.1-pro", "Kimi K3.1 Pro", "旗舰深度推理·原生视觉"),
             AiModelOption("kimi-k3.1-pro-highspeed", "Kimi K3.1 Highspeed", "高速旗舰·2-3倍输出"),
-            AiModelOption("kimi-k3", "Kimi K3", "百万上下文主力")
+            AiModelOption("kimi-k3", "Kimi K3", "百万上下文主力"),
+            AiModelOption("kimi-k3.2-flash", "Kimi K3.2 Flash", "快速多模态推理"),
+            AiModelOption("kimi-k2.6", "Kimi K2.6", "可关闭思考"),
+            AiModelOption("kimi-k2.7-code", "Kimi K2.7 Code", "始终思考")
         )
     ),
     AiProviderPreset(
@@ -105,11 +121,13 @@ val aiProviderPresets: List<AiProviderPreset> = listOf(
         defaultBaseUrl = "https://api.siliconflow.cn/v1/",
         models = listOf(
             AiModelOption("Qwen/Qwen3-8B", "Qwen3-8B", "限速免费用款", "免费"),
-            AiModelOption("THUDM/glm-4-9b-chat", "GLM-4-9B", "开源轻量免费款", "免费"),
+            AiModelOption("THUDM/GLM-4-9B-0414", "GLM-4-9B", "轻量对话模型"),
             AiModelOption("deepseek-ai/DeepSeek-V4-Pro", "DeepSeek-V4 Pro", "旗舰深度推理"),
             AiModelOption("deepseek-ai/DeepSeek-V4.1-Flash", "DeepSeek-V4.1 Flash", "高速高性价比"),
             AiModelOption("zai-org/GLM-5.3", "GLM-5.3", "智谱最新旗舰托管"),
-            AiModelOption("Qwen/Qwen3.8-27B", "Qwen3.8-27B", "通义最新轻量主力")
+            AiModelOption("Qwen/Qwen3.8-27B", "Qwen3.8-27B", "通义轻量模型"),
+            AiModelOption("moonshotai/Kimi-K2.7-Code", "Kimi K2.7 Code", "硅基流动 · 始终思考"),
+            AiModelOption("Pro/moonshotai/Kimi-K2.6", "Kimi K2.6 Pro", "硅基流动 · 可切换思考")
         )
     ),
     AiProviderPreset(
@@ -119,9 +137,14 @@ val aiProviderPresets: List<AiProviderPreset> = listOf(
         models = listOf(
             AiModelOption("openrouter/free", "Free Router", "自动路由免费模型", "免费"),
             AiModelOption("openrouter/auto", "Auto Router", "智能路由高性价比模型"),
-            AiModelOption("google/gemini-2.5-flash", "Gemini 2.5 Flash", "高速均衡主力"),
-            AiModelOption("anthropic/claude-sonnet-4", "Claude Sonnet 4", "写作与润色强项"),
-            AiModelOption("openai/gpt-4o-mini", "GPT-4o Mini", "轻量高性价比")
+            AiModelOption("google/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "高速均衡主力"),
+            AiModelOption("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5", "写作与润色强项"),
+            AiModelOption("openai/gpt-4o-mini", "GPT-4o Mini", "轻量高性价比"),
+            AiModelOption("moonshotai/kimi-k3.1-pro", "Kimi K3.1 Pro", "OpenRouter · 旗舰推理"),
+            AiModelOption("moonshotai/kimi-k3.2-flash", "Kimi K3.2 Flash", "OpenRouter · 轻量推理"),
+            AiModelOption("moonshotai/kimi-k3", "Kimi K3", "OpenRouter · 长上下文"),
+            AiModelOption("moonshotai/kimi-k2.6", "Kimi K2.6", "OpenRouter · 可切换思考"),
+            AiModelOption("moonshotai/kimi-k2.7-code", "Kimi K2.7 Code", "OpenRouter · 始终思考")
         )
     )
 )
@@ -152,9 +175,9 @@ data class CustomAiModel(
 )
 
 enum class AiReasoningMode(val label: String, val note: String) {
-    AUTO("智能推荐", "Gemini / Kimi 轻量思考、智谱关闭思考，稳妥省额度"),
-    OFF("关闭思考", "尽量关闭隐藏思考，响应最快且不易截断"),
-    LOW("轻量思考", "统一开启轻量思考（reasoning_effort=low）"),
+    AUTO("智能推荐", "按模型选择轻量思考、关闭思考或沿用服务商要求"),
+    OFF("关闭思考", "优先关闭思考。必须思考的模型会使用支持的较低档位"),
+    LOW("轻量思考", "优先使用轻量档。只支持开关的模型会开启思考"),
     HIGH("深度思考", "允许模型充分思考，适合复杂拆句与难题")
 }
 
@@ -197,12 +220,30 @@ data class EffectiveModelParams(
 
 fun modelOverrideKey(providerId: String, modelId: String): String {
     val pid = providerId.trim().lowercase().ifBlank { "custom" }
-    val rawModel = modelId.trim()
-    val normalizedModel = if (pid == "siliconflow" && rawModel.startsWith("Pro/", ignoreCase = true)) {
-        rawModel.substring(4)
-    } else rawModel
-    return "$pid::${normalizedModel.lowercase()}"
+    return "$pid::${modelId.trim().lowercase()}"
 }
+
+/**
+ * Older versions used a single key for a SiliconFlow model and its Pro/ variant.
+ * Preserve both choices on first load and on legacy imports. Never relink them after a reset.
+ */
+internal fun AiConfig.withSeparateProPreferences(alreadySeparate: Boolean): AiConfig {
+    if (alreadySeparate) return this
+    fun proKey(key: String): String? {
+        val prefix = "siliconflow::"
+        if (!key.startsWith(prefix) || key.startsWith("${prefix}pro/")) return null
+        return "${prefix}pro/${key.removePrefix(prefix)}"
+    }
+    val settings = modelOverrides.toMutableMap()
+    modelOverrides.forEach { (key, value) -> proKey(key)?.let { settings.putIfAbsent(it, value) } }
+    return copy(modelOverrides = settings, hiddenModels = hiddenModels + hiddenModels.mapNotNull(::proKey))
+}
+
+// Identify the API protocol only. Stored keys remain restricted to the exact original HTTPS origin.
+private fun isBailianHost(host: String): Boolean =
+    host == "dashscope-intl.aliyuncs.com" || host == "dashscope-us.aliyuncs.com" ||
+        host == "coding.dashscope.aliyuncs.com" || host == "coding-intl.dashscope.aliyuncs.com" ||
+        host.endsWith(".maas.aliyuncs.com")
 
 fun providerIdForEndpoint(
     baseUrl: String,
@@ -229,14 +270,18 @@ fun providerIdForEndpoint(
             p.baseUrl.trim().toHttpUrlOrNull()?.host?.equals(host, ignoreCase = true) == true
         }?.let { return it.id }
         aiProviderPresets.firstOrNull { preset ->
-            preset.defaultBaseUrl.toHttpUrlOrNull()?.host?.equals(host, ignoreCase = true) == true ||
-                (preset.id == "kimi" && host.equals("api.moonshot.ai", ignoreCase = true))
+            preset.defaultBaseUrl.toHttpUrlOrNull()?.host == host ||
+                (preset.id == "kimi" && host == "api.moonshot.ai") ||
+                (preset.id == "qwen" && isBailianHost(host)) ||
+                (preset.id == "siliconflow" && host == "api.siliconflow.com")
         }?.let { return it.id }
         return "custom"
     }
     // 3. Only fall back to model ID when Base URL is empty or unparseable.
-    val rawModel = if (model.trim().startsWith("Pro/", ignoreCase = true)) model.trim().substring(4) else model.trim()
+    val rawModel = model.trim()
     if (rawModel.isNotEmpty()) {
+        if (rawModel.startsWith("kimi-k", ignoreCase = true)) return "kimi"
+        if (rawModel.startsWith("moonshotai/", ignoreCase = true)) return "openrouter"
         aiProviderPresets.firstOrNull { p ->
             p.models.any { it.id.equals(rawModel, ignoreCase = true) }
         }?.let { return it.id }
@@ -270,7 +315,8 @@ data class AiConfig(
     val modelOverrides: Map<String, ModelParamOverride> = emptyMap(),
     val customProviders: List<CustomAiProvider> = emptyList(),
     val customModels: Map<String, List<CustomAiModel>> = emptyMap(),
-    val hiddenModels: Set<String> = emptySet()
+    val hiddenModels: Set<String> = emptySet(),
+    val openRouterModels: Map<String, RouterModelInfo> = emptyMap()
 ) {
     fun modelOverrideFor(providerId: String, modelId: String): ModelParamOverride {
         if (modelId.isBlank()) return ModelParamOverride()
@@ -357,6 +403,7 @@ data class AiConfig(
         customModels[providerId].orEmpty().firstOrNull { it.id.equals(modelId, ignoreCase = true) }
 
     fun addCustomProvider(name: String, url: String, defaultModel: String): AiConfig {
+        if (customProviders.size >= CUSTOM_PROVIDER_LIMIT) return this
         val cleanName = name.trim().take(24)
         val cleanUrl = url.trim()
         val cleanModel = defaultModel.trim()
@@ -563,11 +610,11 @@ data class AiConfig(
      * Never carries one provider's key to another origin.
      */
     fun switchToProvider(preset: AiProviderPreset): AiConfig {
-        val rawModel = if (model.trim().startsWith("Pro/", ignoreCase = true)) model.trim().substring(4) else model.trim()
-        val keepCurrentModel = preset.models.any { it.id.equals(rawModel, ignoreCase = true) }
-        val fallbackModel = if (keepCurrentModel) model.trim() else preset.models.firstOrNull()?.id.orEmpty()
-        val fallbackKey = if (providerIdForEndpoint(baseUrl, model, customProviders) == preset.id)
-            withEndpoint(preset.defaultBaseUrl).apiKey else ""
+        // Identical model IDs (e.g. Kimi on Bailian and Moonshot) are separate selections.
+        val sameProvider = providerIdForEndpoint(baseUrl, model, customProviders) == preset.id
+        val fallbackModel = model.trim().takeIf { sameProvider && it.isNotEmpty() }
+            ?: preset.models.firstOrNull()?.id.orEmpty()
+        val fallbackKey = if (sameProvider) withEndpoint(preset.defaultBaseUrl).apiKey else ""
         if (!saveProviderKeysLocally) {
             return copy(baseUrl = preset.defaultBaseUrl, apiKey = fallbackKey, model = fallbackModel, savedProviders = emptyMap())
         }
@@ -605,8 +652,9 @@ data class AiConfig(
             baseUrl = baseUrl.trim(),
             apiKey = apiKey.trim(),
             model = model.trim(),
-            customGradeInstruction = customGradeInstruction.trim(),
-            customExplainInstruction = customExplainInstruction.trim(),
+            customGradeInstruction = customGradeInstruction.trim().take(AI_PROMPT_LIMIT),
+            customExplainInstruction = customExplainInstruction.trim().take(AI_PROMPT_LIMIT),
+            coachNote = coachNote.trim().take(COACH_NOTE_LIMIT),
             explainMaxTokens = explainMaxTokens.coerceIn(512, 16384),
             gradeMaxTokens = gradeMaxTokens.coerceIn(1024, 32768),
             defaultTemperature = defaultTemperature?.takeIf { it.isFinite() }?.coerceIn(0.0, 2.0),

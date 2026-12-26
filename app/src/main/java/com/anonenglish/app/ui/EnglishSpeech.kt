@@ -13,6 +13,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.widget.Toast
 import com.anonenglish.app.model.*
+import com.anonenglish.app.data.onWifi
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
@@ -118,8 +119,7 @@ internal fun decideSpeechRoute(
     ukAvailable: Boolean,
     genericEnAvailable: Boolean,
     zhAvailable: Boolean,
-    onlineFallbackEnabled: Boolean,
-    canUseOnlineCache: Boolean
+    tryWordCache: Boolean
 ): SpeechRoute {
     if (locale.language.equals("zh", ignoreCase = true)) {
         return if (!ttsFailed && zhAvailable) SpeechRoute.SYSTEM_EXACT else SpeechRoute.UNAVAILABLE
@@ -133,7 +133,7 @@ internal fun decideSpeechRoute(
         else -> !ttsFailed && genericEnAvailable
     }
     if (exactSystemAvailable) return SpeechRoute.SYSTEM_EXACT
-    if (onlineFallbackEnabled && canUseOnlineCache && isOnlinePronunciationCandidate(text, locale)) {
+    if (tryWordCache && isOnlinePronunciationCandidate(text, locale)) {
         return SpeechRoute.ONLINE_CACHE
     }
     if (!ttsFailed && genericEnAvailable) return SpeechRoute.SYSTEM_FALLBACK
@@ -154,20 +154,28 @@ internal class OnlinePronunciationCache(
     private fun safeSourceKey(sourceId: String): String =
         sourceId.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_-]"), "_").ifBlank { "youdao" }
 
-    fun cacheFileFor(text: String, accent: Accent, sourceId: String = "youdao"): File {
+    private fun cacheFileFor(text: String, accent: Accent, source: VoiceSourceOption): File {
         val cleaned = normalizeVoiceKey(text).trimEnd('.', '!', '?', ',', ';', ':').trim()
-        val digest = MessageDigest.getInstance("SHA-256").digest(cleaned.toByteArray(Charsets.UTF_8))
+        // Preserve existing built-in cache names. A custom ID can be edited or reused.
+        val builtin = builtInVoiceSources.any { it.id == source.id && it.templateFor(accent) == source.templateFor(accent) }
+        val keyText = if (builtin) cleaned else "${source.templateFor(accent)}\u0000$cleaned"
+        val digest = MessageDigest.getInstance("SHA-256").digest(keyText.toByteArray(Charsets.UTF_8))
         val hex = digest.take(12).joinToString("") { "%02x".format(it) }
         val sub = File(rootDir, if (accent == Accent.UK) "uk" else "us")
-        val key = safeSourceKey(sourceId)
+        val key = safeSourceKey(source.id)
         val fileName = if (key == "youdao") "$hex.mp3" else "${key}_$hex.mp3"
         return File(sub, fileName)
     }
 
-    fun getCached(text: String, accent: Accent, source: VoiceSourceOption = builtInVoiceSources.first()): OnlineAudioHit? {
-        val target = cacheFileFor(text, accent, source.id)
+    fun getCached(
+        text: String,
+        accent: Accent,
+        source: VoiceSourceOption = builtInVoiceSources.first(),
+        touch: Boolean = true
+    ): OnlineAudioHit? {
+        val target = cacheFileFor(text, accent, source)
         if (target.isFile && target.length() >= 256L) {
-            runCatching { target.setLastModified(System.currentTimeMillis()) }
+            if (touch) runCatching { target.setLastModified(System.currentTimeMillis()) }
             return OnlineAudioHit(target, fromCache = true, sourceId = source.id, sourceName = source.name)
         }
         return null
@@ -213,7 +221,8 @@ internal class OnlinePronunciationCache(
         text: String,
         accent: Accent,
         sources: List<VoiceSourceOption>,
-        allowNetwork: Boolean = true
+        allowNetwork: Boolean = true,
+        stillAllowed: () -> Boolean = { true }
     ): OnlineAudioHit? {
         val ordered = if (sources.isEmpty()) listOf(builtInVoiceSources.first()) else sources
         val primary = ordered.first()
@@ -230,19 +239,17 @@ internal class OnlinePronunciationCache(
             }
             val cleaned = normalizeVoiceKey(text).trimEnd('.', '!', '?', ',', ';', ':').trim()
             val url = renderVoiceUrl(src.templateFor(accent), cleaned, accent) ?: continue
+            if (!stillAllowed()) return null
             val payload = runCatching { fetcher(url) }.getOrNull() ?: continue
+            if (!stillAllowed()) return null
             if (!isLikelyAudioPayload(payload)) continue
-            val target = cacheFileFor(text, accent, src.id)
+            val target = cacheFileFor(text, accent, src)
             val parent = target.parentFile ?: continue
             parent.mkdirs()
             val part = File(parent, "${target.name}.${System.nanoTime()}.part")
             val saved = try {
                 part.writeBytes(payload)
-                if (target.exists()) target.delete()
-                if (!part.renameTo(target)) {
-                    part.copyTo(target, overwrite = true)
-                    part.delete()
-                }
+                check(part.renameTo(target))
                 trimIfOversized()
                 OnlineAudioHit(target, fromCache = false, sourceId = src.id, sourceName = src.name)
             } catch (_: Exception) {
@@ -269,6 +276,7 @@ internal class OnlinePronunciationCache(
                 .connectTimeout(2500, TimeUnit.MILLISECONDS)
                 .readTimeout(4500, TimeUnit.MILLISECONDS)
                 .callTimeout(6500, TimeUnit.MILLISECONDS)
+                .followSslRedirects(false)
                 .followRedirects(true)
                 .build()
         }
@@ -281,7 +289,11 @@ internal class OnlinePronunciationCache(
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                resp.body?.bytes()
+                val body = resp.body ?: return@use null
+                val limit = 2L * 1024 * 1024
+                if (body.contentLength() > limit) return@use null
+                val stream = body.source()
+                if (stream.request(limit + 1)) null else stream.readByteArray()
             }
         }
     }
@@ -450,9 +462,9 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
         )
         val others = sourceConfig.customSources.filter { it.id != id }
         val updated = sourceConfig.copy(selectedSourceId = id, customSources = others + clean)
-        sourceStore.save(updated)
+        if (!sourceStore.save(updated)) return false
         publishSourceConfig(sourceStore.load())
-        return true
+        return sourceConfig.selectedSourceId == id
     }
 
     fun deleteCustomVoiceSource(sourceId: String) {
@@ -466,11 +478,38 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
     fun isOnlinePronunciationEnabled(): Boolean = voicePrefs.getBoolean(KEY_ONLINE_PRONUNCIATION, true)
 
     fun setOnlinePronunciationEnabled(enabled: Boolean) {
+        if (!enabled) prefetchJob?.cancel()
         voicePrefs.edit().putBoolean(KEY_ONLINE_PRONUNCIATION, enabled).apply()
         _diagnostics.value = _diagnostics.value.copy(onlineEnabled = enabled)
     }
 
+    internal suspend fun cachedWordCount(words: List<String>, target: Accent, source: VoiceSourceOption): Int =
+        withContext(Dispatchers.IO) { words.count { onlineCache.getCached(it, target, source, touch = false) != null } }
+
+    internal suspend fun prepareWordAudio(
+        words: List<String>,
+        target: Accent,
+        source: VoiceSourceOption,
+        progress: (Int) -> Unit
+    ): WordAudioResult {
+        prefetchJob?.cancel()
+        return try {
+            withContext(Dispatchers.IO) {
+                onlineCache.prepareWords(words, target, source,
+                    canDownload = {
+                        allowLiveOnlineFetch() && isOnlinePronunciationEnabled() && app.onWifi() &&
+                            sourceConfig.selectedSource() == source
+                    },
+                    onProgress = { count -> withContext(Dispatchers.Main.immediate) { progress(count) } }
+                )
+            }
+        } finally {
+            refreshCacheMetrics()
+        }
+    }
+
     fun clearOnlineCache() {
+        prefetchJob?.cancel()
         scope.launch(Dispatchers.IO) {
             onlineCache.clear()
             _diagnostics.value = _diagnostics.value.copy(onlineCacheCount = 0, onlineCacheBytes = 0L)
@@ -519,7 +558,7 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
                     if (!isActive) break
                     if (onlineCache.getCached(seg, targetAccent, candidates.first()) != null) continue
                     val hit = runCatching {
-                        onlineCache.getOrFetchWithFallback(seg, targetAccent, candidates, allowNetwork = true)
+                        onlineCache.getOrFetchWithFallback(seg, targetAccent, candidates) { isActive && isOnlinePronunciationEnabled() }
                     }.getOrNull()
                     if (hit != null && !hit.fromCache) fetchedAny = true
                 }
@@ -599,11 +638,6 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
 
     private fun routeWithKnownSystemState(r: Request) {
         if (current !== r) return
-        val accentTarget = if (r.locale.country.equals("GB", ignoreCase = true)) Accent.UK else Accent.US
-        val candidates = sourceConfig.orderedCandidates()
-        val firstSeg = splitLongSpeechSegments(r.text, candidates.first().maxSegmentChars).firstOrNull().orEmpty()
-        val hasLocalCache = r.locale.language.equals("en", true) && firstSeg.isNotEmpty() &&
-            onlineCache.getAnyCached(firstSeg, accentTarget, candidates) != null
         val route = decideSpeechRoute(
             locale = r.locale,
             text = r.text,
@@ -612,8 +646,8 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
             ukAvailable = ukAvailable,
             genericEnAvailable = genericEnAvailable,
             zhAvailable = zhAvailable,
-            onlineFallbackEnabled = isOnlinePronunciationEnabled(),
-            canUseOnlineCache = allowLiveOnlineFetch() || hasLocalCache
+            // Lookup is on IO and can still use local files after the user turns network access off.
+            tryWordCache = !r.onlineAttempted
         )
         when (route) {
             SpeechRoute.SYSTEM_EXACT -> speakWithSystem(r, exactOnly = true)
@@ -741,13 +775,13 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
     private fun tryOnlineFallback(r: Request) {
         if (current !== r) return
         main.removeCallbacks(timeout)
-        if (r.onlineAttempted || !isOnlinePronunciationEnabled() || !isOnlinePronunciationCandidate(r.text, r.locale)) {
+        if (r.onlineAttempted || !isOnlinePronunciationCandidate(r.text, r.locale)) {
             fallbackAfterOnline(r)
             return
         }
         r.onlineAttempted = true
         val targetAccent = if (r.locale.country.equals("GB", ignoreCase = true)) Accent.UK else Accent.US
-        val allowNetwork = allowLiveOnlineFetch()
+        val allowNetwork = allowLiveOnlineFetch() && isOnlinePronunciationEnabled()
         val candidates = sourceConfig.orderedCandidates()
         val maxSeg = candidates.firstOrNull()?.maxSegmentChars ?: 140
         val segments = splitLongSpeechSegments(r.text, maxSeg)
@@ -764,7 +798,9 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
                     val hit = if (index == 0) {
                         withContext(Dispatchers.IO) {
                             runCatching {
-                                onlineCache.getOrFetchWithFallback(segments[0], targetAccent, candidates, allowNetwork)
+                                onlineCache.getOrFetchWithFallback(segments[0], targetAccent, candidates, allowNetwork) {
+                                    isActive && isOnlinePronunciationEnabled()
+                                }
                             }.getOrNull()
                         }
                     } else {
@@ -780,7 +816,9 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
                         val nextText = segments[index + 1]
                         async(Dispatchers.IO) {
                             runCatching {
-                                onlineCache.getOrFetchWithFallback(nextText, targetAccent, candidates, allowNetwork)
+                                onlineCache.getOrFetchWithFallback(nextText, targetAccent, candidates, allowNetwork) {
+                                    isActive && isOnlinePronunciationEnabled()
+                                }
                             }.getOrNull()
                         }
                     } else null
@@ -882,7 +920,8 @@ class EnglishSpeech(context: Context, private val quiet: Boolean = false) : Sent
             speakWithSystem(r, exactOnly = false)
         } else {
             _diagnostics.value = _diagnostics.value.copy(
-                lastErrorCategory = "系统无该口音且联网缓存获取失败，可在语音设置中切换或自定义发音源"
+                lastErrorCategory = if (isOnlinePronunciationEnabled()) "系统缺少该口音，获取发音失败，可在语音设置中切换发音源"
+                    else "系统缺少该口音，本机也未缓存该词。可在语音设置中准备离线发音。"
             )
             finish(r, false)
         }

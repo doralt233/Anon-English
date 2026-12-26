@@ -166,7 +166,7 @@ fun CalendarScreen(state: StudyState, back: () -> Unit) {
                                     .clickable(enabled = date <= today) { selected = date },
                                     contentAlignment = Alignment.Center) {
                                     Text("$number", color = when {
-                                        selected == date -> Color.White
+                                        selected == date -> MaterialTheme.colorScheme.onPrimary
                                         date > today -> Muted.copy(alpha = .45f)
                                         checked -> color
                                         else -> MaterialTheme.colorScheme.onSurface

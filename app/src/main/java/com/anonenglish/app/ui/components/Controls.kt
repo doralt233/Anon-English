@@ -19,6 +19,10 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,7 +99,7 @@ fun AppTopBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (!subtitle.isNullOrBlank()) {
+                    if (!subtitle.isNullOrBlank() && LocalConfiguration.current.screenHeightDp >= 480) {
                         Text(
                             subtitle,
                             fontSize = 12.sp,
@@ -120,14 +124,15 @@ fun AppTopBar(
 
 @Composable
 fun Page(content: @Composable ColumnScope.() -> Unit) {
+    val gutter = if (LocalConfiguration.current.screenWidthDp < 360) 12.dp else 18.dp
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier
                 .widthIn(max = 600.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(AppTokens.SpaceLG),
+                .padding(start = gutter, end = gutter, top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             content = content
         )
     }
@@ -143,7 +148,8 @@ fun Panel(content: @Composable ColumnScope.() -> Unit) {
         border = BorderStroke(1.dp, Line.copy(alpha = if (dark) 1f else 0.92f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(Modifier.padding(AppTokens.SpaceXL), content = content)
+        val compact = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale > 1.16f
+        Column(Modifier.padding(if (compact) 14.dp else 18.dp), content = content)
     }
 }
 
@@ -165,12 +171,13 @@ fun SubCard(
 
 @Composable
 fun Heading(title: String) {
-    Text(title, fontSize = 26.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
+    Text(title, Modifier.semantics { heading() }, fontSize = 25.sp, lineHeight = 33.sp,
+        letterSpacing = (-0.4).sp, fontWeight = FontWeight.ExtraBold)
 }
 
 @Composable
 fun Subheading(title: String, modifier: Modifier = Modifier) {
-    Text(title, modifier, fontSize = 17.5.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
+    Text(title, modifier.semantics { heading() }, fontSize = 17.5.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
 }
 
 @Composable
@@ -184,7 +191,7 @@ fun MainAction(label: String, enabled: Boolean = true, onClick: () -> Unit) {
             .fillMaxWidth()
             .heightIn(min = 54.dp)
     ) {
-        Text(label, fontSize = 16.5.sp, fontWeight = FontWeight.Bold)
+        Text(label, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.width(10.dp))
         Icon(Glyphs.Arrow, contentDescription = null, Modifier.size(20.dp))
     }

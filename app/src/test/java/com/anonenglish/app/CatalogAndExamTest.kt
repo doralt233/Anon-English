@@ -76,6 +76,56 @@ class CatalogAndExamTest {
         assertEquals(10, vm.state.value.questions.size)
     }
 
+    @Test fun visualAndMeaningChoicesAreDistinctAndFreeOfObviousClues() {
+        val deck = starterWords.filter { it.level == Level.CET4 } +
+            assetFile("vocab_cet4.tsv").inputStream().use { VocabCatalog.parseStream(Level.CET4, it) }
+        val sample = deck.take(30) + deck.shuffled(Random(8)).take(240)
+        val bank = DrillOptionBank(deck, confusables)
+        val visual = bank.make(sample, DrillMode.ZH_EN, Random(7))
+        val meaning = bank.make(sample, DrillMode.EN_ZH, Random(7))
+        assertTrue(visual.first().options.contains(WordPair("approve", "赞成，批准")))
+        assertTrue(visual.zip(meaning).count { (a, b) -> a.options.toSet() != b.options.toSet() } > 250)
+        for (q in visual + meaning) {
+            assertEquals(4, q.options.map { it.chinese }.distinct().size)
+            assertEquals(4, q.options.map { it.english.lowercase() }.distinct().size)
+            assertEquals(1, q.options.count { it == q.target })
+        }
+        val near = visual.count { q ->
+            q.options.any { opt -> opt != q.target && q.target.english.windowed(2).any { it in opt.english } }
+        }
+        assertTrue("Only $near had a similar spelling", near > 225)
+        val balanced = meaning.count { q ->
+            q.options.all { kotlin.math.abs(it.chinese.length - q.target.chinese.length) <= 2 }
+        }
+        assertTrue("Only $balanced had matching gloss lengths", balanced > 210)
+        assertTrue(bank.make(sample, DrillMode.SPELL, Random(1)).all { it.options.isEmpty() })
+    }
+
+    @Test fun partialReadingHistoryPreservesPassageForOldAndNewRecords() {
+        val p = assetFile("exams_cet4.json").inputStream().use { ExamCatalog(null).parseStream(it) }.first()
+        for ((i, passage) in p.careful.withIndex()) {
+            val answers = passage.questions.associate { it.no to it.answer }
+            val row = com.anonenglish.app.ui.buildSkillReadingAttempt(p, passage, answers)!!
+            val old = row.copy(answersJson = kotlinx.serialization.json.Json.encodeToString(
+                ExamAnswersSnapshot.serializer(), ExamAnswersSnapshot(answers)))
+            for (record in listOf(row, old)) {
+                val vm = ExamViewModel(p, ExamMode.CAREFUL, record)
+                val s = vm.state.value
+                assertEquals(5, s.result!!.totalCount)
+                assertEquals(71, s.result!!.maxScore)
+                assertEquals(5, s.result!!.correctCount)
+                assertEquals(listOf(passage), s.paper.careful)
+                assertEquals(listOf(p.readingKey(i)), p.completedSections(record, record.snapshotOrNull()!!, listOf(p)).passages)
+                vm.restart()
+                assertNull(vm.checkpoint())
+            }
+            val full = ExamViewModel(p, ExamMode.CAREFUL, old.copy(totalCount = 10, maxScore = 142))
+            assertEquals(10, full.state.value.result!!.totalCount)
+            val one = com.anonenglish.app.ui.buildSkillReadingAttempt(p, passage, answers.entries.take(1).associate { it.toPair() })!!
+            assertEquals(5, ExamViewModel(p, ExamMode.CAREFUL, one).state.value.result!!.totalCount)
+        }
+    }
+
     @Test fun allTwentyRecentExamPapersValidateCompletely() {
         val catalog = ExamCatalog(null)
         val cet4 = assetFile("exams_cet4.json").inputStream().use { catalog.parseStream(it) }

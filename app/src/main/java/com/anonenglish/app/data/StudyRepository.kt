@@ -23,6 +23,7 @@ import java.time.LocalDate
 
 interface StudyRepository {
     suspend fun initialize()
+    suspend fun rebuildPracticeProgress() {}
     fun activeLevel(): Level
     fun select(level: Level)
     fun target(level: Level, today: LocalDate): LocalDate
@@ -98,7 +99,7 @@ class RoomStudyRepository(
                             }.getOrNull() ?: return@mapNotNull null
                             if (answers.objective.isEmpty()) return@mapNotNull null
                             val paper = exams.paper(row.paperId) ?: return@mapNotNull null
-                            val score = scoreExam(paper, ExamMode.fromName(row.mode), answers.objective,
+                            val score = scoreExam(paper.scopedTo(paper.passageFor(row, answers)), ExamMode.fromName(row.mode), answers.objective,
                                 answers.writingReport?.score, answers.translationReport?.score)
                             row.copy(correctCount = score.correctCount, estimatedScore = score.estimatedScore)
                                 .takeIf { it != row }
@@ -114,43 +115,31 @@ class RoomStudyRepository(
                     preferences.edit().putInt("vocab_catalog_ver", VocabCatalog.CATALOG_VERSION).apply()
                 }
             }
-            if (preferences.getInt("completion_guard_ver", 0) < 1) {
-                withContext(Dispatchers.IO) {
-                    reconcileLegacyCompletedPools()
-                    preferences.edit().putInt("completion_guard_ver", 1).apply()
+            val previous = preferences.getInt("completion_guard_ver", 0)
+            if (previous < 2) {
+                rebuildPracticeProgress()
+                if (previous < 1) {
+                    randomStore.replaceCompleted(RandomPoolKind.SENTENCES, emptyList())
+                    randomStore.replaceCompleted(RandomPoolKind.LESSONS, emptyList())
+                    randomStore.replaceCompleted(RandomPoolKind.SHADOWING, emptyList())
                 }
+                preferences.edit().putInt("completion_guard_ver", 2).apply()
             }
             initialized = true
         }
     }
 
-    private fun hasActualAnswers(answersJson: String): Boolean {
-        val snapshot = runCatching {
-            providerJson.decodeFromString<ExamAnswersSnapshot>(answersJson)
-        }.getOrNull() ?: return false
-        return snapshot.objective.values.any { it.isNotBlank() } ||
-            snapshot.writingDraft.trim().isNotEmpty() ||
-            snapshot.translationDraft.trim().isNotEmpty()
-    }
-
-    private suspend fun reconcileLegacyCompletedPools() {
+    override suspend fun rebuildPracticeProgress() = withContext(Dispatchers.IO) {
         for (level in Level.entries) {
-            val attempts = dao.snapshotAttempts(level).filter { hasActualAnswers(it.answersJson) }
-            val doneReading = attempts.filter {
-                val m = ExamMode.fromName(it.mode)
-                m == ExamMode.CAREFUL || m == ExamMode.MOCK_READING || m == ExamMode.MOCK_FULL
-            }.map { it.paperId }.distinct()
-            val doneListening = attempts.filter {
-                val m = ExamMode.fromName(it.mode)
-                m == ExamMode.LISTENING || m == ExamMode.MOCK_FULL
-            }.map { it.paperId }.distinct()
-            randomStore.replaceCompleted(RandomPoolKind.readingFor(level), doneReading)
-            randomStore.replaceCompleted(RandomPoolKind.listeningFor(level), doneListening)
+            val rows = dao.snapshotAttempts(level)
+            val papers = if (rows.isEmpty()) emptyList() else exams.papers(level)
+            val sections = rows.mapNotNull { row ->
+                val snapshot = row.snapshotOrNull() ?: return@mapNotNull null
+                papers.firstOrNull { it.id == row.paperId }?.completedSections(row, snapshot, papers)
+            }
+            randomStore.replaceCompleted(RandomPoolKind.readingFor(level), sections.flatMap { it.passages })
+            randomStore.replaceCompleted(RandomPoolKind.listeningFor(level), sections.mapNotNull { it.listening })
         }
-        // Unverified legacy auto-drawn markers for non-DB pools are cleared so untouched items are not marked done.
-        randomStore.replaceCompleted(RandomPoolKind.SENTENCES, emptyList())
-        randomStore.replaceCompleted(RandomPoolKind.LESSONS, emptyList())
-        randomStore.replaceCompleted(RandomPoolKind.SHADOWING, emptyList())
     }
 
     // Reserved for an explicit future sync. Local study never waits for the network.
@@ -260,15 +249,19 @@ class RoomStudyRepository(
             defaultTemperature = defaultTemp,
             defaultTopP = defaultTopP,
             modelOverrides = savedModelOverrides,
+            openRouterModels = preferences.getString("ai_router_models", null)?.let { raw ->
+                runCatching { providerJson.decodeFromString<Map<String, RouterModelInfo>>(raw) }.getOrNull()
+            }.orEmpty(),
             customProviders = savedCustomProviders,
             customModels = savedCustomModels,
             hiddenModels = preferences.getStringSet("ai_hidden_models", null).orEmpty().toSet()
-        )
+        ).withSeparateProPreferences(preferences.getBoolean("ai_separate_pro_ids", false))
     }
     override fun aiConfig(config: AiConfig) {
         val clean = config.sanitized()
         val editor = preferences.edit()
             .putBoolean("ai_enabled", clean.enabled)
+            .putBoolean("ai_separate_pro_ids", true)
             .putString("ai_base_url", clean.baseUrl)
             .putString("ai_api_key", clean.apiKey)
             .putString("ai_model", clean.model)
@@ -308,6 +301,9 @@ class RoomStudyRepository(
         } else {
             editor.remove("ai_default_top_p")
         }
+        val routerModels = clean.routerModelsToSave()
+        if (routerModels.isEmpty()) editor.remove("ai_router_models")
+        else editor.putString("ai_router_models", providerJson.encodeToString(routerModels))
         if (clean.modelOverrides.isNotEmpty()) {
             editor.putString("ai_model_overrides_json", providerJson.encodeToString(clean.modelOverrides))
         } else {
@@ -358,15 +354,15 @@ class RoomStudyRepository(
     override fun examPaper(id: String): ExamPaper? = exams.paper(id)
     override fun examAttempts(level: Level): Flow<List<ExamAttemptEntity>> = dao.observeAttempts(level)
     override suspend fun saveExamAttempt(attempt: ExamAttemptEntity): Long {
-        if (!hasActualAnswers(attempt.answersJson)) return -1L
+        val snapshot = attempt.snapshotOrNull() ?: return -1L
+        if (snapshot.objective.values.none { it.isNotBlank() } &&
+            snapshot.writingDraft.isBlank() && snapshot.translationDraft.isBlank()) return -1L
+        val parts = exams.paper(attempt.paperId)?.completedSections(attempt, snapshot, exams.papers(attempt.level))
         val rowId = dao.saveAttempt(attempt)
-        val mode = ExamMode.fromName(attempt.mode)
-        if (mode == ExamMode.CAREFUL || mode == ExamMode.MOCK_READING || mode == ExamMode.MOCK_FULL) {
-            randomStore.markCompleted(RandomPoolKind.readingFor(attempt.level), listOf(attempt.paperId))
+        if (parts != null && parts.passages.isNotEmpty()) {
+            randomStore.markCompleted(RandomPoolKind.readingFor(attempt.level), parts.passages)
         }
-        if (mode == ExamMode.LISTENING || mode == ExamMode.MOCK_FULL) {
-            randomStore.markCompleted(RandomPoolKind.listeningFor(attempt.level), listOf(attempt.paperId))
-        }
+        parts?.listening?.let { randomStore.markCompleted(RandomPoolKind.listeningFor(attempt.level), listOf(it)) }
         return rowId
     }
     override suspend fun deleteExamAttempt(id: Long) = dao.deleteAttempt(id)
@@ -429,7 +425,7 @@ class RoomStudyRepository(
         val day = today.toEpochDay()
         val kind = RandomPoolKind.readingFor(level)
         val papers = exams.papers(level)
-        val ids = papers.map { it.id }
+        val ids = papers.flatMap { p -> p.careful.indices.map(p::readingKey) }
         if (papers.isEmpty()) {
             return null to DailyRandomSummary(kind, 0, 0, 1, 0)
         }
@@ -438,8 +434,8 @@ class RoomStudyRepository(
         }
         val (st, summary) = randomStore.drawForDay(kind, ids, 1, day)
         val pickedId = st.lockedIds.firstOrNull()
-        val paper = papers.firstOrNull { it.id == pickedId } ?: papers.first()
-        return paper to summary
+        val paper = papers.firstOrNull { it.id == pickedId?.substringBefore('#') } ?: papers.first()
+        return paper to summary.copy(lockedId = pickedId)
     }
 
     override fun dailyListeningPaper(level: Level, today: LocalDate): Pair<ExamPaper?, DailyRandomSummary> {

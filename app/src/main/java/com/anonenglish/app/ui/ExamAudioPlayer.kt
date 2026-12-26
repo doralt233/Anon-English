@@ -33,8 +33,31 @@ data class ExamAudioState(
     val rate: Float = 1f,
     val error: String? = null,
     val noise: NoiseMode = NoiseMode.LIGHT,
-    val isOfflineCached: Boolean = false
-)
+    val isOfflineCached: Boolean = false,
+    val loopStart: Int? = null,
+    val loopEnd: Int? = null
+) {
+    val canMarkLoop: Boolean get() = when {
+        loopEnd != null -> true
+        loopStart == null -> durationMs - positionMs >= 1000
+        else -> positionMs <= durationMs && positionMs - loopStart >= 1000
+    }
+
+    internal fun nextMarker() = when {
+        !canMarkLoop -> this
+        loopStart == null -> copy(loopStart = positionMs)
+        loopEnd == null -> copy(loopEnd = positionMs, positionMs = loopStart)
+        else -> clearLoop()
+    }
+
+    internal fun clearLoop() = copy(loopStart = null, loopEnd = null)
+
+    internal fun seek(position: Int): ExamAudioState {
+        val target = position.coerceIn(0, durationMs.takeIf { it > 0 } ?: Int.MAX_VALUE)
+        val outside = loopStart != null && loopEnd != null && target !in loopStart until loopEnd
+        return (if (outside) clearLoop() else this).copy(positionMs = target)
+    }
+}
 
 @Composable
 internal fun NoiseSelector(mode: NoiseMode, change: (NoiseMode) -> Unit) {
@@ -70,12 +93,19 @@ internal class ExamProcessor(@Volatile var mode: NoiseMode) : BaseAudioProcessor
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-class ExamAudioPlayer(context: Context) {
+class ExamAudioPlayer(context: Context, private val practiceId: String? = null) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("exam_audio", 0)
     private val processor = ExamProcessor(NoiseMode.entries.find { it.name == prefs.getString("mode", null) } ?: NoiseMode.LIGHT)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val _state = MutableStateFlow(ExamAudioState(noise = processor.mode))
+    private val positionKey = practiceId?.let { "position_$it" }
+    private val restored = positionKey?.let { prefs.getInt(it, 0).coerceAtLeast(0) } ?: 0
+    private var lastSaved = restored
+    private val _state = MutableStateFlow(ExamAudioState(
+        noise = processor.mode, positionMs = restored,
+        status = if (restored > 0) AudioStatus.PAUSED else AudioStatus.IDLE,
+        rate = if (practiceId != null) prefs.getFloat("practiceSpeed", 1f).coerceIn(.75f, 1.25f) else 1f
+    ))
     val state: StateFlow<ExamAudioState> = _state.asStateFlow()
     private var player: ExoPlayer? = null
     private var currentUrl: String? = null
@@ -83,8 +113,10 @@ class ExamAudioPlayer(context: Context) {
     private var ticker: Job? = null
 
     fun refreshCacheStatus(url: String) {
-        val cached = ListeningAudioCacheManager.cachedFile(app, url) != null
-        _state.value = _state.value.copy(isOfflineCached = cached)
+        scope.launch {
+            val cached = withContext(Dispatchers.IO) { ListeningAudioCacheManager.cachedFile(app, url) != null }
+            _state.value = _state.value.copy(isOfflineCached = cached)
+        }
     }
 
     private fun newPlayer(): ExoPlayer {
@@ -105,6 +137,13 @@ class ExamAudioPlayer(context: Context) {
     }
 
     private fun sync(p: Player) {
+        val loop = state.value
+        if (p.playbackState == Player.STATE_ENDED && p.playWhenReady && p.playerError == null &&
+            loop.loopStart != null && loop.loopEnd != null && loop.loopStart < p.duration
+        ) {
+            p.seekTo(loop.loopStart.toLong())
+            return
+        }
         val status = when {
             p.playerError != null -> AudioStatus.ERROR
             p.isPlaying -> AudioStatus.PLAYING
@@ -120,12 +159,23 @@ class ExamAudioPlayer(context: Context) {
             } else null
         )
         if (status != AudioStatus.PLAYING) {
+            if (p.playbackState == Player.STATE_ENDED) savePosition()
             ticker?.cancel()
         } else if (ticker?.isActive != true) {
             ticker = scope.launch {
                 while (isActive) {
-                    delay(400)
-                    _state.value = _state.value.copy(positionMs = p.currentPosition.toInt())
+                    val remaining = state.value.loopEnd?.let { it - p.currentPosition }
+                    delay(if (remaining == null) 400L else (remaining / state.value.rate).toLong().coerceIn(40L, 400L))
+                    val current = p.currentPosition.toInt()
+                    val from = state.value.loopStart
+                    val to = state.value.loopEnd
+                    if (from != null && to != null && current >= to) {
+                        p.seekTo(from.toLong())
+                        _state.value = state.value.copy(positionMs = from)
+                    } else {
+                        _state.value = _state.value.copy(positionMs = current)
+                        if (kotlin.math.abs(current - lastSaved) >= 5000) savePosition()
+                    }
                 }
             }
         }
@@ -138,7 +188,10 @@ class ExamAudioPlayer(context: Context) {
         else start(url, null)
     }
 
-    fun playFrom(url: String, startSec: Float) = start(url, (startSec * 1000).toLong().coerceAtLeast(0))
+    fun playFrom(url: String, startSec: Float) {
+        clearLoop()
+        start(url, (startSec * 1000).toLong().coerceAtLeast(0))
+    }
 
     private fun start(url: String, target: Long?) {
         runCatching {
@@ -148,7 +201,9 @@ class ExamAudioPlayer(context: Context) {
             val uriString = resolvedUri.toString()
             _state.value = _state.value.copy(isOfflineCached = localFile != null)
             if (url != currentUrl || uriString != currentSourceUri) {
-                p.setMediaItem(MediaItem.fromUri(resolvedUri), target ?: 0L)
+                val startAt = if (currentUrl == null && practiceId != null || currentUrl == url)
+                    state.value.positionMs.toLong() else 0L
+                p.setMediaItem(MediaItem.fromUri(resolvedUri), target ?: startAt)
                 currentUrl = url
                 currentSourceUri = uriString
             } else if (target != null || p.playbackState == Player.STATE_ENDED) {
@@ -169,11 +224,36 @@ class ExamAudioPlayer(context: Context) {
     }
 
     fun seekTo(ms: Int) {
-        player?.seekTo(ms.coerceIn(0, state.value.durationMs).toLong())
+        val next = state.value.seek(ms)
+        _state.value = next
+        player?.seekTo(next.positionMs.toLong())
+        savePosition()
+    }
+
+    fun markLoop() {
+        val before = state.value
+        val next = before.nextMarker()
+        _state.value = next
+        if (before.loopEnd == null && next.loopEnd != null) seekTo(next.positionMs)
+    }
+
+    fun clearLoop() {
+        _state.value = state.value.clearLoop()
+    }
+
+    private fun savePosition() {
+        val key = positionKey ?: return
+        val duration = state.value.durationMs
+        val ms = player?.currentPosition?.toInt() ?: state.value.positionMs
+        val value = if (ms < 500 || duration > 0 && ms >= duration - 1500) 0 else ms
+        if (lastSaved == value) return
+        lastSaved = value
+        prefs.edit().putInt(key, value).apply()
     }
 
     fun setRate(rate: Float) {
         _state.value = state.value.copy(rate = rate)
+        if (practiceId != null) prefs.edit().putFloat("practiceSpeed", rate).apply()
         player?.setPlaybackSpeed(rate)
     }
 
@@ -185,9 +265,11 @@ class ExamAudioPlayer(context: Context) {
 
     fun pause() {
         player?.pause()
+        savePosition()
     }
 
     fun release() {
+        savePosition()
         scope.cancel()
         val previous = player
         player = null

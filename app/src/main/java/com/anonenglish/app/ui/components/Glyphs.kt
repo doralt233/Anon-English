@@ -25,6 +25,7 @@ object Glyphs {
         )
     }.build()
 
+    val Pause = icon("Pause", "M8 5 V19 M16 5 V19")
     val Play = icon("Play", "M7 4 L20 12 L7 20 Z", true)
     val Stop = icon("Stop", "M6 6 H18 V18 H6 Z", true)
     val Next = icon("Next", "M6 5 L15 12 L6 19 Z M19 5 V19", true)

@@ -131,7 +131,10 @@ data class ExamAnswersSnapshot(
     val translationDraft: String = "",
     val writingReport: ReviewReport? = null,
     val translationReport: ReviewReport? = null,
-    val aiModel: String = ""
+    val aiModel: String = "",
+    // Untimed practice shares the question bank, never the timed session's draft.
+    val skillPractice: Boolean = false,
+    val passageIndex: Int? = null
 )
 
 data class SectionBreakdown(
@@ -203,7 +206,7 @@ fun scoreExam(
         for (q in qs) {
             if (answers[q.no]?.equals(q.answer, ignoreCase = true) == true) correct++
         }
-        return SectionBreakdown("仔细阅读", correct, qs.size, (correct * 14.2).roundToInt(), 142)
+        return SectionBreakdown("仔细阅读", correct, qs.size, (correct * 14.2).roundToInt(), (qs.size * 14.2).roundToInt())
     }
 
     return when (mode) {
@@ -251,7 +254,7 @@ fun scoreExam(
         }
         ExamMode.CAREFUL -> {
             val c = gradeCareful()
-            ExamResult(mode, c.correct, c.total, c.score, 142, listOf(c))
+            ExamResult(mode, c.correct, c.total, c.score, c.maxScore, listOf(c))
         }
         ExamMode.WRITING -> {
             val s = (writingScore15 ?: 0).coerceIn(0, 15)

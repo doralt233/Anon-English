@@ -12,6 +12,35 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SmallScreenFlowTest : StudyFlowTestBase() {
 
+    @Test fun largeTextListeningKeepsQuestionsReachable() = checkListeningViewport(130, "small-listening")
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w800dp-h360dp-land-night-xhdpi")
+    fun landscapeListeningKeepsQuestionsReachable() = checkListeningViewport(100, "wide-listening")
+
+    private fun checkListeningViewport(size: Int, picture: String) {
+        ui.runOnIdle {
+            androidx.lifecycle.ViewModelProvider(ui.activity)[com.anonenglish.app.viewmodel.LibraryViewModel::class.java]
+                .appearance(com.anonenglish.app.ui.theme.ReadingStyle(size = size))
+        }
+        await("听说读写").performClick()
+        await("听力精听").performClick()
+        await("原声")
+        val list = ui.onNodeWithTag("skillListeningList")
+        val height = list.fetchSemanticsNode().boundsInWindow.height / ui.activity.resources.displayMetrics.density
+        check(height >= 110) { "Listening viewport too small at $height dp" }
+        for (no in listOf(1, 25)) {
+            val tag = "skill_l_${no}_B"
+            list.performScrollToNode(hasTestTag(tag))
+            ui.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().performClick()
+            ui.onNodeWithTag(tag).assertIsSelected()
+            if (no == 1) capture(picture)
+        }
+        list.performScrollToNode(hasTestTag("skillListeningSubmit"))
+        ui.onNodeWithTag("skillListeningSubmit").performScrollTo().assertIsDisplayed().performClick()
+        await("本套听力核对完成", true).assertExists()
+    }
+
     @Test fun smallPractice() {
         await("开始背词").performClick()
         await("阶梯训练").performClick()

@@ -69,6 +69,8 @@ class Round(
     private val introduced = count + waiting.size
     // A smaller goal starts tomorrow for cards already introduced. Never strand retries or auto-complete on skip.
     val target = maxOf(introduced, minOf(goal, introduced + eligible.size))
+    fun plannedWords(): Sequence<WordEntity> = (seen.asSequence() + eligible.asSequence())
+        .filter { !it.skipped && it.word.active }.map { it.word }.take(target)
     val mastered = seen.count { it.last!!.rating == Rating.KNOWN }
     val fuzzy = seen.count { it.last!!.rating == Rating.FUZZY }
     val retries = waiting.size

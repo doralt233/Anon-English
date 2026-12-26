@@ -33,6 +33,7 @@ import com.anonenglish.app.model.*
 import com.anonenglish.app.ui.components.*
 import com.anonenglish.app.ui.theme.*
 import com.anonenglish.app.viewmodel.StudyState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -57,7 +58,8 @@ fun TodayScreen(
     onSpeakDailySentence: () -> Unit = {},
     resetRandomPool: (RandomPoolKind) -> Unit = {},
     openAdaptivePlan: () -> Unit = {},
-    openPlacement: () -> Unit = {}
+    openPlacement: () -> Unit = {},
+    openPractice: (String) -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val planPrefs = remember { context.getSharedPreferences("plan", android.content.Context.MODE_PRIVATE) }
@@ -73,11 +75,11 @@ fun TodayScreen(
     var editingGoal by rememberSaveable { mutableStateOf(false) }
     Page {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val large = maxWidth < 270.dp || LocalDensity.current.fontScale > 1.12f
+            val large = maxWidth < 266.dp || LocalDensity.current.fontScale > 1.42f
             val title = @Composable {
                 Column {
                     Heading("今日学习")
-                    Text(shortDate.format(state.today), color = Muted, fontSize = 14.sp)
+                    Text(shortDate.format(state.today), color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
                 }
             }
             if (large) {
@@ -88,7 +90,7 @@ fun TodayScreen(
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
-                    title()
+                    Box(Modifier.weight(1f)) { title() }
                     LevelSelector(state.level, onSelect)
                 }
             }
@@ -101,6 +103,28 @@ fun TodayScreen(
         }
         ProvideTextStyle(cardStyle) { Countdown(state) { picking = true } }
         DailyPlan(state, start, editGoal = { editingGoal = true })
+        val library = LocalLibrary.current
+        val recent by remember(state.level) { library.recentPractice(state.level) }
+            .collectAsStateWithLifecycle(initialValue = null)
+        recent?.let { pending ->
+            Surface(
+                onClick = withFeedback { openPractice(pending.path) },
+                color = SoftAccent, shape = RoundedCornerShape(AppTokens.CardRadius),
+                modifier = Modifier.fillMaxWidth().testTag("recentPractice")
+            ) {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(if (pending.path.startsWith("listening")) Glyphs.Audio else Glyphs.Book,
+                        contentDescription = null, tint = AccentColor)
+                    Column(Modifier.weight(1f)) {
+                        Text("继续上次练习 · ${pending.title}", color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 22.sp)
+                        Text(pending.detail, color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
+                    }
+                    Icon(Glyphs.ChevronRight, null, tint = AccentColor)
+                }
+            }
+        }
         ExamShortcutCard(state, openExam, openDailyReading, openDailyListening)
         review()
         DailySentence(
@@ -157,14 +181,14 @@ private fun LevelSelector(level: Level, select: (Level) -> Unit) {
                 label = "levelBg"
             )
             val pillFg by animateColorAsState(
-                targetValue = if (selected) Color.White else Muted,
+                targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else Muted,
                 animationSpec = tween(180),
                 label = "levelFg"
             )
             Box(
                 Modifier.clip(CircleShape).background(pillBg)
                     .selectable(selected, role = Role.RadioButton, onClick = withFeedback { select(item) })
-                    .sizeIn(minWidth = 60.dp, minHeight = 38.dp).padding(horizontal = 12.dp),
+                    .sizeIn(minWidth = 56.dp, minHeight = 42.dp).padding(horizontal = 9.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(item.title, color = pillFg,
@@ -192,11 +216,11 @@ private fun Countdown(state: StudyState, edit: () -> Unit) {
         val compact = maxWidth < 315.dp || LocalDensity.current.fontScale > 1.10f
         ReadingScene(Modifier.matchParentSize(), compact)
         Column(
-            Modifier.heightIn(min = if (compact) 158.dp else 176.dp)
-                .padding(horizontal = if (compact) 14.dp else 18.dp, vertical = 15.dp),
+            Modifier.heightIn(min = if (compact) 144.dp else 172.dp)
+                .padding(horizontal = if (compact) 14.dp else 18.dp, vertical = if (compact) 10.dp else 15.dp),
             verticalArrangement = Arrangement.Center
         ) {
-            Text("${state.level.title}备考倒计时", color = foreground, fontSize = if (compact) 15.sp else 16.sp,
+            Text("${state.level.title}备考倒计时", color = foreground, fontSize = if (compact) 14.sp else 16.sp,
                 fontWeight = FontWeight.SemiBold)
             if (days > 0) {
                 Row(verticalAlignment = Alignment.Bottom) {
@@ -213,9 +237,9 @@ private fun Countdown(state: StudyState, edit: () -> Unit) {
                         fontSize = when {
                             days > 999 && compact -> 36.sp
                             days > 999 -> 44.sp
-                            compact -> 47.sp
+                            compact -> 43.sp
                             else -> 56.sp
-                        }, lineHeight = if (compact) 56.sp else 64.sp, letterSpacing = (-2).sp)
+                        }, lineHeight = if (compact) 50.sp else 64.sp, letterSpacing = (-2).sp)
                     Text("天", Modifier.padding(start = 7.dp, bottom = 7.dp), color = foreground,
                         fontWeight = FontWeight.Medium, fontSize = if (compact) 17.sp else 19.sp)
                 }
@@ -241,56 +265,39 @@ private fun Countdown(state: StudyState, edit: () -> Unit) {
 @Composable
 private fun DailyPlan(state: StudyState, start: () -> Unit, editGoal: () -> Unit) {
     val fraction by animateFloatAsState(state.round.fraction, label = "daily")
+    val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 670 ||
+        LocalDensity.current.fontScale > 1.18f
     Panel {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Subheading("今日背词", Modifier.weight(1f))
-            Row(Modifier.clip(CircleShape).background(WarningBg)
-                .padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Glyphs.Flame, null, Modifier.size(15.dp), tint = Color(0xFFF69537))
-                Spacer(Modifier.width(4.dp))
-                Text("连续打卡 ${state.streakDays} 天", color = WarningInk,
-                    fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(if (compact) 64.dp else 76.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    progress = { fraction }, modifier = Modifier.fillMaxSize(), strokeWidth = 6.dp,
+                    color = AccentColor, trackColor = Track, strokeCap = StrokeCap.Round
+                )
+                Text("${(state.round.fraction * 100).toInt()}%", color = AccentColor,
+                    fontWeight = FontWeight.Bold, fontSize = if (compact) 14.sp else 17.sp)
+            }
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("今日背词", fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold)
+                    Icon(Glyphs.Flame, null, Modifier.size(15.dp), tint = WarningInk)
+                    Text("连续打卡 ${state.streakDays} 天", fontSize = 11.sp, lineHeight = 17.sp, color = WarningInk)
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${state.count}", fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(" / ${state.round.target} 词", Modifier.weight(1f).testTag("dailyGoalValue"), fontSize = 14.sp, lineHeight = 20.sp, color = Muted)
+                    TextButton(onClick = withFeedback(editGoal), modifier = Modifier.testTag("editDailyGoal"),
+                        contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text("修改目标", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
             }
         }
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("${state.count}", Modifier.alignByBaseline(), fontSize = 32.sp,
-                fontWeight = FontWeight.Bold, lineHeight = 38.sp)
-            Text("  /  ${state.round.target} 词", Modifier.alignByBaseline(), color = Muted, fontSize = 15.sp)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                "修改目标",
-                Modifier
-                    .clip(CircleShape)
-                    .background(SoftAccent)
-                    .clickable(onClick = withFeedback(editGoal))
-                    .padding(horizontal = 9.dp, vertical = 3.dp)
-                    .testTag("editDailyGoal"),
-                color = AccentColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.weight(1f))
-            Text("${(state.round.fraction * 100).toInt()}%", Modifier.alignByBaseline(),
-                color = AccentColor, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        }
-        Spacer(Modifier.height(10.dp))
-        Progress(fraction)
         if (state.round.target > state.dailyGoal) {
             Text("今天已开始 ${state.round.target} 词，明天起每天 ${state.dailyGoal} 词。", color = Muted, fontSize = 13.sp)
         }
-        if (state.activeWordCount > 0) {
-            Spacer(Modifier.height(8.dp))
-            val orderTag = if (state.randomOrderEnabled) {
-                val cycle = state.dailyWordsSummary?.cycle ?: 1
-                " · 每日随机(第${cycle}轮)"
-            } else " · 固定词频"
-            Text(
-                "${state.level.title}全词库 ${state.activeWordCount} 词 · 累计已学 ${state.learnedWordCount} 词$orderTag",
-                color = Muted, fontSize = 13.sp
-            )
-        }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(if (compact) 8.dp else 14.dp))
         MainAction(when {
             state.round.explanation -> "继续背词"
             state.round.target == 0 -> "查看复习安排"
@@ -298,6 +305,13 @@ private fun DailyPlan(state: StudyState, start: () -> Unit, editGoal: () -> Unit
             state.studied.isNotEmpty() -> "继续背词"
             else -> "开始背词"
         }, onClick = start)
+        if (!compact && state.activeWordCount > 0) {
+            Spacer(Modifier.height(10.dp))
+            val label = if (state.randomOrderEnabled) "每日随机 · 第 ${state.dailyWordsSummary?.cycle ?: 1} 轮" else "按词频学习"
+            Text("${state.level.title}已学 ${state.learnedWordCount} / ${state.activeWordCount} 词  ·  $label",
+                Modifier.fillMaxWidth(), color = Muted, fontSize = 12.sp, lineHeight = 18.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
     }
 }
 
@@ -314,7 +328,7 @@ private fun ExamShortcutCard(
                 Subheading("真题模考与专项")
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${state.level.title}近三年真题 10 套 · 选词/匹配/阅读/听力/写作/翻译",
+                    "${state.level.title} · 10 套试卷 · 6 类专项",
                     color = Muted, fontSize = 13.sp, lineHeight = 19.sp
                 )
             }
@@ -328,64 +342,39 @@ private fun ExamShortcutCard(
             }
         }
         state.dailyReadingPaper?.let { paper ->
-            Spacer(Modifier.height(12.dp))
-            SubCard(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        val sum = state.dailyReadingSummary
-                        val tag = if (state.randomOrderEnabled && sum != null && sum.totalCount > 0) {
-                            "今日随机阅读 · 第${sum.cycle}轮（已完成 ${sum.drawnCount}/${sum.totalCount}）"
-                        } else "今日推荐阅读"
-                        Text(tag, color = AccentColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            "${paper.shortPeriod} · ${paper.title}",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = withFeedback { openDailyReading(paper) },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.testTag("openDailyReading")
-                    ) {
-                        Text("练今日阅读", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
+            val index = state.dailyReadingSummary?.lockedId?.substringAfter('#')?.toIntOrNull() ?: 0
+            DailyExerciseRow(
+                label = "练今日阅读", title = "${paper.shortPeriod} 第${paper.setNo}套 · 第${index + 1}篇",
+                done = paper.readingKey(index) in state.completedReadingIds, reading = true,
+                onClick = { openDailyReading(paper) }
+            )
         }
         state.dailyListeningPaper?.let { paper ->
-            Spacer(Modifier.height(8.dp))
-            SubCard(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        val sum = state.dailyListeningSummary
-                        val tag = if (state.randomOrderEnabled && sum != null && sum.totalCount > 0) {
-                            "今日随机听力 · 第${sum.cycle}轮（已完成 ${sum.drawnCount}/${sum.totalCount}）"
-                        } else "今日推荐听力"
-                        Text(tag, color = AccentColor, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            "${paper.shortPeriod} · ${paper.title}（25 题）",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = withFeedback { openDailyListening(paper) },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.testTag("openDailyListening")
-                    ) {
-                        Text("练今日听力", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
+            DailyExerciseRow(
+                label = "练今日听力", title = "${paper.shortPeriod} 第${paper.setNo}套 · ${paper.listening.allQuestions.size} 题",
+                done = paper.id in state.completedListeningIds, reading = false,
+                onClick = { openDailyListening(paper) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DailyExerciseRow(label: String, title: String, done: Boolean, reading: Boolean, onClick: () -> Unit) {
+    Spacer(Modifier.height(10.dp))
+    Surface(onClick = withFeedback(onClick), color = CardSubtle, shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().testTag(if (reading) "openDailyReading" else "openDailyListening")) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(40.dp).background(SoftAccent, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(if (reading) Glyphs.Book else Glyphs.Audio, null, tint = AccentColor, modifier = Modifier.size(20.dp))
             }
+            Column(Modifier.weight(1f)) {
+                Text(label, fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text(title, fontSize = 12.sp, lineHeight = 18.sp, color = Muted)
+            }
+            if (done) Icon(Glyphs.Check, "已完成", tint = SuccessInk)
+            else Icon(Glyphs.ChevronRight, null, tint = Muted)
         }
     }
 }
@@ -485,7 +474,7 @@ fun DailyGoalStepper(goal: Int, onChange: (Int) -> Unit) {
                     ) {
                         Text(
                             "$preset 词",
-                            color = if (selected) Color.White else Muted,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else Muted,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )

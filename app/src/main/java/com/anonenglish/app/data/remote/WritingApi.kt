@@ -2,7 +2,10 @@ package com.anonenglish.app.data.remote
 
 import com.anonenglish.app.BuildConfig
 import com.anonenglish.app.model.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -17,14 +20,19 @@ fun interface WritingApi {
     suspend fun review(prompt: Prompt, draft: String): String
 }
 
-class WritingFailure(val messageForUser: String, val httpCode: Int = 0) : Exception(messageForUser)
+class WritingFailure(
+    val messageForUser: String,
+    val httpCode: Int = 0,
+    val truncated: Boolean = false
+) : Exception(messageForUser)
 
 data class RemoteAiModel(
     val id: String,
     val name: String = "",
     val description: String = "",
     val contextLength: Int? = null,
-    val isFree: Boolean = false
+    val isFree: Boolean = false,
+    val routerInfo: RouterModelInfo? = null
 )
 
 /**
@@ -46,9 +54,15 @@ class ChatWritingApi(
     private val gradeMaxTokens: Int = 8192,
     private val autoContinueOnTruncate: Boolean = true,
     private val temperature: Double? = null,
-    private val topP: Double? = null
+    private val topP: Double? = null,
+    private val adjustmentNotice: String? = null,
+    private val routerInfo: RouterModelInfo? = null
 ) : WritingApi {
     companion object {
+        // No replay or request data. The foreground UI shows one notice per configuration.
+        private val adjustments = MutableSharedFlow<String>(extraBufferCapacity = 1)
+        val adjustmentNotices = adjustments.asSharedFlow()
+
         private val defaultClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .callTimeout(60, TimeUnit.SECONDS)
@@ -59,21 +73,31 @@ class ChatWritingApi(
         }
         private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
-        fun from(config: AiConfig): ChatWritingApi {
-            val effective = config.effectiveParamsFor()
+        fun from(
+            config: AiConfig,
+            override: GradePayloadOverride? = null,
+            client: OkHttpClient = defaultClient
+        ): ChatWritingApi {
+            val plan = config.requestPlan()
+            val effective = plan.preferred
             return ChatWritingApi(
                 baseUrl = config.baseUrl,
                 apiKey = config.apiKey,
                 model = config.model,
-                includeRubric = config.includeRubric,
-                includeReference = config.includeReference,
-                customGradeInstruction = config.customGradeInstruction,
+                client = client,
+                includeRubric = override?.includeRubric ?: config.includeRubric,
+                includeReference = override?.includeReference ?: config.includeReference,
+                customGradeInstruction = override?.extraInstruction ?: config.customGradeInstruction,
+                customRubricOverride = override?.rubricText,
+                customReferenceOverride = override?.referenceText,
                 reasoningMode = effective.reasoningMode,
                 explainMaxTokens = effective.explainMaxTokens,
                 gradeMaxTokens = effective.gradeMaxTokens,
                 autoContinueOnTruncate = effective.autoContinueOnTruncate,
                 temperature = effective.temperature,
-                topP = effective.topP
+                topP = effective.topP,
+                adjustmentNotice = plan.notice,
+                routerInfo = config.currentRouterInfo()
             )
         }
     }
@@ -92,23 +116,8 @@ class ChatWritingApi(
     private fun isAnthropicEndpoint(base: HttpUrl): Boolean =
         base.host.equals("api.anthropic.com", ignoreCase = true)
 
-    private fun isZhipuEndpoint(base: HttpUrl): Boolean =
-        base.host.equals("open.bigmodel.cn", ignoreCase = true)
-
-    private fun isGeminiOpenAiEndpoint(base: HttpUrl): Boolean =
-        base.host.equals("generativelanguage.googleapis.com", ignoreCase = true)
-
-    private fun isMoonshotEndpoint(base: HttpUrl): Boolean =
-        base.host.equals("api.moonshot.cn", ignoreCase = true) ||
-            base.host.equals("api.moonshot.ai", ignoreCase = true)
-
     private fun isOpenRouterEndpoint(base: HttpUrl): Boolean =
         base.host.equals("openrouter.ai", ignoreCase = true)
-
-    private fun isZhipuThinkingModel(modelId: String): Boolean {
-        val m = modelId.trim().lowercase()
-        return m.startsWith("glm-4.5") || m.startsWith("glm-4.7") || m.startsWith("glm-5")
-    }
 
     private fun validateBaseForModels(): HttpUrl {
         val trimmed = baseUrl.trim()
@@ -162,7 +171,9 @@ class ChatWritingApi(
             }
         }
         val body = execute(builder.build())
-        val models = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { parseRemoteModelsResponse(body) }
+        val models = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            parseRemoteModelsResponse(body, isOpenRouterEndpoint(base))
+        }
         if (models.isEmpty()) {
             throw WritingFailure("接口已返回数据，但未解析出可用模型列表。")
         }
@@ -231,22 +242,18 @@ class ChatWritingApi(
             val msg = firstChoice.getValue("message").jsonObject
             val content = msg["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
             truncated = finishReason.equals("length", ignoreCase = true)
-            if (content.isBlank() && truncated) {
-                throw WritingFailure("模型输出过长被截断，请重试或切换其他模型。")
-            }
             raw = content
         }
         val stripped = stripThinkingAndFence(raw)
+        if (truncated && (stripped.isBlank() || expectJson)) {
+            throw WritingFailure("模型输出被截断，请提高最大输出或切换模型。", truncated = true)
+        }
         val finalText = if (expectJson) extractJsonObject(stripped) else stripped
         return ExtractedReply(finalText, truncated)
     }
 
-    private fun extractContent(responseBody: String, anthropic: Boolean, expectJson: Boolean = false): String =
-        extractReply(responseBody, anthropic, expectJson).text
-
     override suspend fun review(prompt: Prompt, draft: String): String {
-        val base = validateBase()
-        val anthropic = isAnthropicEndpoint(base)
+        val exchange = ChatExchange()
         val effectiveRubric = (customRubricOverride ?: cetRubricFor(prompt)).trim()
         val effectiveReference = (customReferenceOverride ?: prompt.sample).trim()
         val extraRules = buildString {
@@ -282,254 +289,55 @@ class ChatWritingApi(
             }
             put("draft", draft)
         }
-        val effectiveGradeTokens = gradeMaxTokens.coerceIn(1024, 32768)
-        val request = buildChatRequest(
-            base = base,
-            anthropic = anthropic,
-            systemPrompt = instruction,
-            userContent = input.toString(),
-            jsonMode = true,
-            maxTokens = effectiveGradeTokens,
-            applyThinkingControls = true
-        )
-        val responseBody = try {
-            execute(request)
-        } catch (e: WritingFailure) {
-            if (!anthropic && e.httpCode == 400) {
-                // Retry once without response_format or reasoning_effort for gateways/models that reject them.
-                execute(
-                    buildChatRequest(
-                        base = base,
-                        anthropic = false,
-                        systemPrompt = instruction,
-                        userContent = input.toString(),
-                        jsonMode = false,
-                        maxTokens = effectiveGradeTokens,
-                        applyThinkingControls = false
-                    )
-                )
-            } else throw e
-        }
-        return extractContent(responseBody, anthropic, expectJson = true)
+        return exchange.send(instruction, input.toString(), gradeMaxTokens.coerceIn(1024, 32768), jsonMode = true).text
     }
 
-    /** Lightweight connectivity verification for Settings screen. */
     suspend fun testConnection(): String {
-        val base = validateBase()
-        val anthropic = isAnthropicEndpoint(base)
-        suspend fun runPing(maxTokens: Int, applyControls: Boolean): String {
-            val request = buildChatRequest(
-                base = base,
-                anthropic = anthropic,
-                systemPrompt = "Reply with OK only.",
-                userContent = "ping",
-                jsonMode = false,
-                maxTokens = maxTokens,
-                applyThinkingControls = applyControls
-            )
-            return execute(request)
-        }
-        val responseBody = try {
-            runPing(maxTokens = 1024, applyControls = true)
-        } catch (e: WritingFailure) {
-            if (!anthropic && e.httpCode == 400) runPing(maxTokens = 1024, applyControls = false)
-            else throw e
-        }
+        val exchange = ChatExchange()
+        suspend fun ping(tokens: Int) = exchange.send("Reply with OK only.", "ping", tokens).text.trim()
         val reply = try {
-            extractContent(responseBody, anthropic).trim()
+            ping(1024)
         } catch (e: WritingFailure) {
-            // Some reasoning models may spend all tokens thinking on first ping; retry once with a higher budget.
-            if (e.messageForUser.contains("被截断")) {
-                extractContent(runPing(maxTokens = 4096, applyControls = true), anthropic).trim()
-            } else throw e
+            if (e.truncated) ping(4096) else throw e
         }
         if (reply.isBlank()) throw WritingFailure("接口没有返回文本，请检查模型与接口协议。")
         return "连接成功（模型 ${model.trim()} 响应正常）"
     }
 
-    /** Deep Chinese explanation for a single objective CET-4/6 question or AI study helper. */
     suspend fun explainQuestion(questionContext: String, customSystemPrompt: String = ""): String {
-        val base = validateBase()
-        val anthropic = isAnthropicEndpoint(base)
+        val exchange = ChatExchange()
         val sys = customSystemPrompt.trim().ifBlank { defaultExplainSystemPrompt() }
-        val baseTokens = explainMaxTokens.coerceIn(512, 16384)
-        suspend fun runExplain(maxTokens: Int, applyControls: Boolean): ExtractedReply {
-            val request = buildChatRequest(
-                base = base,
-                anthropic = anthropic,
-                systemPrompt = sys,
-                userContent = questionContext,
-                jsonMode = false,
-                maxTokens = maxTokens,
-                applyThinkingControls = applyControls
-            )
-            val body = try {
-                execute(request)
-            } catch (e: WritingFailure) {
-                if (!anthropic && applyControls && e.httpCode == 400) {
-                    execute(
-                        buildChatRequest(
-                            base = base,
-                            anthropic = false,
-                            systemPrompt = sys,
-                            userContent = questionContext,
-                            jsonMode = false,
-                            maxTokens = maxTokens,
-                            applyThinkingControls = false
-                        )
-                    )
-                } else throw e
-            }
-            return extractReply(body, anthropic)
-        }
-
+        val baseTokens = exchange.policy.limitTokens(explainMaxTokens.coerceIn(512, 16384))
         val first = try {
-            runExplain(maxTokens = baseTokens, applyControls = true)
+            exchange.send(sys, questionContext, baseTokens)
         } catch (e: WritingFailure) {
-            if (autoContinueOnTruncate && e.messageForUser.contains("被截断")) {
-                // Thinking model exhausted baseTokens before emitting visible text; retry once with larger budget.
-                runExplain(maxTokens = maxOf(baseTokens * 2, 8192).coerceAtMost(16384), applyControls = true)
-            } else throw e
+            val next = exchange.policy.limitTokens(maxOf(baseTokens * 2, 8192).coerceAtMost(16384))
+            if (!autoContinueOnTruncate || !e.truncated || next <= baseTokens) throw e
+            exchange.send(sys, questionContext, next)
         }
         val firstText = first.text.trim()
         if (firstText.isBlank()) throw WritingFailure("模型未返回解析内容，请重试。")
         if (!first.truncated || !autoContinueOnTruncate) return firstText
 
-        // Automatically continue once if the provider hit its output token limit mid-sentence.
-        val continued = runCatching {
-            val continueReq = buildContinuationRequest(
-                base = base,
-                anthropic = anthropic,
-                systemPrompt = sys,
-                userContent = questionContext,
-                assistantPartial = firstText,
-                maxTokens = minOf(baseTokens, 4096)
-            )
-            extractReply(execute(continueReq), anthropic).text.trimEnd()
-        }.getOrNull().orEmpty()
+        val continued = try {
+            exchange.send(sys, questionContext, minOf(baseTokens, 4096), assistantPartial = firstText).text.trimEnd()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return firstText
+        }
         return if (continued.isNotBlank()) mergeContinuation(firstText, continued) else firstText
     }
 
-    /** Optional multimodal vision word extraction (only invoked after explicit user consent). */
+    /** Only called after explicit consent. Reject known text-only models before sending any image. */
     suspend fun extractWordsFromImage(base64Jpeg: String): String {
-        val base = validateBase()
-        val anthropic = isAnthropicEndpoint(base)
-        val endpoint = resolveEndpoint(base, anthropic)
-        val trimmedModel = model.trim()
-        val trimmedKey = apiKey.trim()
+        val exchange = ChatExchange()
+        if (exchange.policy.textOnly) throw WritingFailure("当前模型只支持文字。请在 AI 设置选择支持图片的模型，或直接粘贴文本。")
         val instruction = "请提取图片中出现的所有英文单词或短语，每行输出一个（如：单词 - 中文释义）。只输出词条列表，不要多余说明。"
-        val body = if (anthropic) {
-            buildJsonObject {
-                put("model", trimmedModel)
-                put("max_tokens", 1024)
-                putJsonArray("messages") {
-                    addJsonObject {
-                        put("role", "user")
-                        putJsonArray("content") {
-                            addJsonObject {
-                                put("type", "image")
-                                putJsonObject("source") {
-                                    put("type", "base64")
-                                    put("media_type", "image/jpeg")
-                                    put("data", base64Jpeg)
-                                }
-                            }
-                            addJsonObject {
-                                put("type", "text")
-                                put("text", instruction)
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            buildJsonObject {
-                put("model", trimmedModel)
-                put("max_tokens", 1024)
-                applyOpenAiThinkingControls(this, base, trimmedModel, allowReasoningEffort = true)
-                putJsonArray("messages") {
-                    addJsonObject {
-                        put("role", "user")
-                        putJsonArray("content") {
-                            addJsonObject {
-                                put("type", "text")
-                                put("text", instruction)
-                            }
-                            addJsonObject {
-                                put("type", "image_url")
-                                putJsonObject("image_url") {
-                                    put("url", "data:image/jpeg;base64,$base64Jpeg")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        val builder = Request.Builder()
-            .url(endpoint)
-            .post(body.toString().toRequestBody(jsonMedia))
-        if (anthropic) {
-            builder.header("x-api-key", trimmedKey)
-                .header("anthropic-version", "2023-06-01")
-        } else {
-            builder.header("Authorization", "Bearer $trimmedKey")
-        }
-        val reply = extractContent(execute(builder.build()), anthropic).trim()
-        if (reply.isBlank()) throw WritingFailure("未能从图片中识别出英文词汇，请换一张清晰图片或直接粘贴文本。")
-        return reply
-    }
-
-    private fun buildContinuationRequest(
-        base: HttpUrl,
-        anthropic: Boolean,
-        systemPrompt: String,
-        userContent: String,
-        assistantPartial: String,
-        maxTokens: Int
-    ): Request {
-        val endpoint = resolveEndpoint(base, anthropic)
-        val trimmedModel = model.trim()
-        val trimmedKey = apiKey.trim()
-        val continuePrompt = "请紧接上一条回答的末尾把剩余部分自然写完，不要重复已经输出过的内容。"
-        val body = if (anthropic) {
-            buildJsonObject {
-                put("model", trimmedModel)
-                put("max_tokens", maxTokens)
-                if (temperature != null) put("temperature", temperature)
-                else if (topP != null) put("top_p", topP)
-                put("system", systemPrompt)
-                putJsonArray("messages") {
-                    addJsonObject { put("role", "user"); put("content", userContent) }
-                    addJsonObject { put("role", "assistant"); put("content", assistantPartial) }
-                    addJsonObject { put("role", "user"); put("content", continuePrompt) }
-                }
-            }
-        } else {
-            buildJsonObject {
-                put("model", trimmedModel)
-                put("max_tokens", maxTokens)
-                if (temperature != null) put("temperature", temperature)
-                if (topP != null) put("top_p", topP)
-                applyOpenAiThinkingControls(this, base, trimmedModel, allowReasoningEffort = true)
-                putJsonArray("messages") {
-                    addJsonObject { put("role", "system"); put("content", systemPrompt) }
-                    addJsonObject { put("role", "user"); put("content", userContent) }
-                    addJsonObject { put("role", "assistant"); put("content", assistantPartial) }
-                    addJsonObject { put("role", "user"); put("content", continuePrompt) }
-                }
-            }
-        }
-        val builder = Request.Builder()
-            .url(endpoint)
-            .post(body.toString().toRequestBody(jsonMedia))
-        if (anthropic) {
-            builder.header("x-api-key", trimmedKey)
-                .header("anthropic-version", "2023-06-01")
-        } else {
-            builder.header("Authorization", "Bearer $trimmedKey")
-        }
-        return builder.build()
+        val reply = exchange.send("", instruction, explainMaxTokens.coerceIn(1024, 8192), image = base64Jpeg)
+        if (reply.truncated) throw WritingFailure("识图结果被截断，请分成几张图片再试。")
+        if (reply.text.isBlank()) throw WritingFailure("未能从图片中识别出英文词汇，请换一张清晰图片或直接粘贴文本。")
+        return reply.text.trim()
     }
 
     private fun mergeContinuation(first: String, second: String): String {
@@ -546,99 +354,153 @@ class ChatWritingApi(
         return (first + joiner + trimmedSecond).trim()
     }
 
-    private fun applyOpenAiThinkingControls(
-        builder: JsonObjectBuilder,
-        base: HttpUrl,
-        trimmedModel: String,
-        allowReasoningEffort: Boolean
-    ) {
-        val zhipuThinking = isZhipuEndpoint(base) && isZhipuThinkingModel(trimmedModel)
-        val geminiEndpoint = isGeminiOpenAiEndpoint(base)
-        val moonshotEndpoint = isMoonshotEndpoint(base)
-        when (reasoningMode) {
-            AiReasoningMode.AUTO -> {
-                if (zhipuThinking) builder.putJsonObject("thinking") { put("type", "disabled") }
-                if (allowReasoningEffort && (geminiEndpoint || moonshotEndpoint)) {
-                    builder.put("reasoning_effort", "low")
+    /** A fallback only affects this operation. A later continuation must not restore rejected options. */
+    private inner class ChatExchange {
+        private val base = validateBase()
+        private val anthropic = isAnthropicEndpoint(base)
+        var policy = aiRequestPolicy(baseUrl, model, reasoningMode, temperature, topP, routerInfo)
+            private set
+        private var announced = false
+
+        suspend fun send(
+            system: String,
+            user: String,
+            tokens: Int,
+            jsonMode: Boolean = false,
+            assistantPartial: String? = null,
+            image: String? = null
+        ): ExtractedReply {
+            val messages = buildJsonArray {
+                if (!anthropic && system.isNotBlank()) addJsonObject {
+                    put("role", "system")
+                    put("content", system)
+                }
+                addJsonObject {
+                    put("role", "user")
+                    if (image == null) put("content", user) else putJsonArray("content") {
+                        addJsonObject {
+                            if (anthropic) {
+                                put("type", "image")
+                                putJsonObject("source") {
+                                    put("type", "base64")
+                                    put("media_type", "image/jpeg")
+                                    put("data", image)
+                                }
+                            } else {
+                                put("type", "image_url")
+                                putJsonObject("image_url") { put("url", "data:image/jpeg;base64,$image") }
+                            }
+                        }
+                        addJsonObject { put("type", "text"); put("text", user) }
+                    }
+                }
+                if (assistantPartial != null) {
+                    addJsonObject { put("role", "assistant"); put("content", assistantPartial) }
+                    addJsonObject {
+                        put("role", "user")
+                        put("content", "请紧接上一条回答的末尾把剩余部分自然写完，不要重复已经输出过的内容。")
+                    }
                 }
             }
-            AiReasoningMode.OFF -> {
-                if (zhipuThinking) builder.putJsonObject("thinking") { put("type", "disabled") }
-                if (allowReasoningEffort && geminiEndpoint) builder.put("reasoning_effort", "minimal")
-                if (allowReasoningEffort && moonshotEndpoint) builder.put("reasoning_effort", "low")
+            fun payload() = buildJsonObject {
+                put("model", model.trim())
+                put(policy.tokenField, policy.limitTokens(tokens))
+                applyRequestOptions(policy)
+                if (jsonMode && policy.jsonObject) putJsonObject("response_format") { put("type", "json_object") }
+                if (anthropic && system.isNotBlank()) put("system", system)
+                put("messages", messages)
             }
-            AiReasoningMode.LOW -> {
-                if (allowReasoningEffort) builder.put("reasoning_effort", "low")
+            val original = payload()
+            if (!announced && adjustmentNotice != null) {
+                adjustments.tryEmit(adjustmentNotice)
+                announced = true
             }
-            AiReasoningMode.HIGH -> {
-                // Allow full reasoning (do not suppress Zhipu thinking); request high effort on Gemini/Kimi.
-                if (allowReasoningEffort && (geminiEndpoint || moonshotEndpoint)) {
-                    builder.put("reasoning_effort", "high")
+            val result = try {
+                post(original)
+            } catch (e: WritingFailure) {
+                if (e.httpCode != 400) throw e
+                // Keep accepted controls on a targeted fallback. Never increase the requested budget.
+                val detail = e.messageForUser.lowercase()
+                val tokenUnsupported = listOf("unsupported", "not supported", "does not support", "unknown",
+                    "unrecognized", "不支持", "未知参数").any { it in detail }
+                policy = when {
+                    "response_format" in original && "response_format" in detail -> policy.copy(jsonObject = false)
+                    tokenUnsupported && policy.tokenField in detail && !anthropic -> {
+                        val other = if (policy.tokenField == "max_completion_tokens") "max_tokens" else "max_completion_tokens"
+                        policy.copy(tokenField = other)
+                    }
+                    ("temperature" in detail && "temperature" in original) ||
+                        ("top_p" in detail && "top_p" in original) -> policy.copy(temperature = null, topP = null)
+                    // These errors cannot be fixed by resending the same prompt with different sampling.
+                    listOf("context_length", "context length", "too many tokens", "model_not_found", "上下文长度",
+                        "模型不存在", "model does not exist").any { it in detail } -> throw e
+                    else -> policy.copy(temperature = null, topP = null, thinking = ThinkingControl.Default, jsonObject = false)
                 }
+                val fallback = payload()
+                if (fallback == original) throw e
+                post(fallback)
             }
+            return extractReply(result, anthropic, expectJson = jsonMode)
+        }
+
+        private suspend fun post(body: JsonObject): String {
+            val builder = Request.Builder().url(resolveEndpoint(base, anthropic))
+                .post(body.toString().toRequestBody(jsonMedia))
+            if (anthropic) {
+                builder.header("x-api-key", apiKey.trim()).header("anthropic-version", "2023-06-01")
+            } else {
+                builder.header("Authorization", "Bearer ${apiKey.trim()}")
+                if (isOpenRouterEndpoint(base)) builder.header("X-Title", "Anon English")
+            }
+            return execute(builder.build())
         }
     }
 
-    private fun buildChatRequest(
-        base: HttpUrl,
-        anthropic: Boolean,
-        systemPrompt: String,
-        userContent: String,
-        jsonMode: Boolean,
-        maxTokens: Int,
-        applyThinkingControls: Boolean = true
-    ): Request {
-        val endpoint = resolveEndpoint(base, anthropic)
-        val trimmedModel = model.trim()
-        val trimmedKey = apiKey.trim()
-        val body = if (anthropic) {
-            buildJsonObject {
-                put("model", trimmedModel)
-                put("max_tokens", maxTokens)
-                if (applyThinkingControls) {
-                    if (temperature != null) put("temperature", temperature)
-                    else if (topP != null) put("top_p", topP)
-                }
-                put("system", systemPrompt)
-                putJsonArray("messages") {
-                    addJsonObject { put("role", "user"); put("content", userContent) }
-                }
+    private fun JsonObjectBuilder.applyRequestOptions(policy: AiRequestPolicy) {
+        policy.temperature?.let { put("temperature", it) }
+        policy.topP?.let { put("top_p", it) }
+        when (val control = policy.thinking) {
+            ThinkingControl.Default, ThinkingControl.AlwaysOn -> Unit
+            is ThinkingControl.Toggle -> when (control.format) {
+                ThinkingControl.Toggle.Format.TYPE ->
+                    putJsonObject("thinking") { put("type", if (control.enabled) "enabled" else "disabled") }
+                ThinkingControl.Toggle.Format.FLAG -> put("enable_thinking", control.enabled)
+                ThinkingControl.Toggle.Format.ROUTER -> putJsonObject("reasoning") { put("enabled", control.enabled) }
             }
-        } else {
-            buildJsonObject {
-                put("model", trimmedModel)
-                put("max_tokens", maxTokens)
-                if (applyThinkingControls) {
-                    if (temperature != null) put("temperature", temperature)
-                    if (topP != null) put("top_p", topP)
-                }
-                if (jsonMode) {
-                    putJsonObject("response_format") { put("type", "json_object") }
-                }
-                applyOpenAiThinkingControls(this, base, trimmedModel, allowReasoningEffort = applyThinkingControls)
-                putJsonArray("messages") {
-                    addJsonObject { put("role", "system"); put("content", systemPrompt) }
-                    addJsonObject { put("role", "user"); put("content", userContent) }
-                }
+            is ThinkingControl.Effort -> when (control.format) {
+                ThinkingControl.Effort.Format.CHAT -> put("reasoning_effort", control.level)
+                ThinkingControl.Effort.Format.CLAUDE -> putJsonObject("output_config") { put("effort", control.level) }
+                ThinkingControl.Effort.Format.ROUTER -> putJsonObject("reasoning") { put("effort", control.level) }
             }
         }
-        val builder = Request.Builder()
-            .url(endpoint)
-            .post(body.toString().toRequestBody(jsonMedia))
-        if (anthropic) {
-            builder.header("x-api-key", trimmedKey)
-                .header("anthropic-version", "2023-06-01")
-        } else {
-            builder.header("Authorization", "Bearer $trimmedKey")
-            if (isOpenRouterEndpoint(base)) {
-                builder.header("X-Title", "Anon English")
-            }
-        }
-        return builder.build()
     }
 }
 
-internal fun parseRemoteModelsResponse(body: String): List<RemoteAiModel> {
+private fun JsonObject.routerInfo(): RouterModelInfo? {
+    // Empty, malformed or missing arrays on a compatible service are not negative capability flags.
+    fun JsonElement?.names(): Set<String>? {
+        val values = this as? JsonArray ?: return null
+        return values.map { item ->
+            (item as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } ?: return null
+        }.toSet().takeIf { it.isNotEmpty() }
+    }
+    val options = get("supported_parameters").names()
+    val inputs = (get("architecture") as? JsonObject)?.get("input_modalities").names()
+    val limit = ((get("top_provider") as? JsonObject)?.get("max_completion_tokens") as? JsonPrimitive)
+        ?.intOrNull?.takeIf { it > 0 }
+    if (options == null && inputs == null && limit == null) return null
+    return RouterModelInfo(
+        maxOutputTokens = limit,
+        temperature = options == null || "temperature" in options,
+        topP = options == null || "top_p" in options,
+        reasoning = options?.contains("reasoning"),
+        jsonObject = options == null || "response_format" in options,
+        imageInput = inputs == null || "image" in inputs,
+        useCompletionTokens = options != null && "max_completion_tokens" in options && "max_tokens" !in options
+    )
+}
+
+internal fun parseRemoteModelsResponse(body: String, openRouter: Boolean = false): List<RemoteAiModel> {
     val root = runCatching { Json.parseToJsonElement(body) }.getOrNull() ?: return emptyList()
     val rawArray: JsonArray = when (root) {
         is JsonArray -> root
@@ -688,9 +550,12 @@ internal fun parseRemoteModelsResponse(body: String): List<RemoteAiModel> {
             rawId.equals("openrouter/free", ignoreCase = true) ||
             pricingFree
         val owner = (obj["owned_by"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val routerInfo = if (openRouter) obj.routerInfo() else null
         val descParts = buildList {
             if (isFree) add("免费")
             if (contextLen != null) add(formatContext(contextLen))
+            routerInfo?.maxOutputTokens?.let { add("最多输出 $it") }
+            if (routerInfo?.imageInput == false) add("仅文字")
             if (owner.isNotBlank() && !rawId.contains('/')) add(owner)
         }
         RemoteAiModel(
@@ -698,7 +563,8 @@ internal fun parseRemoteModelsResponse(body: String): List<RemoteAiModel> {
             name = displayName,
             description = descParts.joinToString(" · "),
             contextLength = contextLen,
-            isFree = isFree
+            isFree = isFree,
+            routerInfo = routerInfo
         )
     }
     return parsed

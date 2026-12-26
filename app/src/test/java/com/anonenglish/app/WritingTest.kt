@@ -98,7 +98,10 @@ class WritingTest {
         assertEquals("https://openrouter.ai/api/v1/", router.defaultBaseUrl)
         assertEquals("免费", router.models.single { it.id == "openrouter/free" }.badge)
         val ids = allLatestAiModels.map { it.id }
-        assertEquals(ids.size, ids.distinct().size)
+        // A native endpoint and a hosting platform can legitimately share the very same model ID.
+        aiProviderPresets.forEach { provider ->
+            assertEquals(provider.id, provider.models.size, provider.models.map { it.id.lowercase() }.distinct().size)
+        }
         assertTrue(aiProviderPresets.all { it.defaultBaseUrl.startsWith("https://") && it.models.isNotEmpty() })
         assertTrue("gpt-6.3-astra" in ids)
         assertTrue("gemini-helium" in ids)
@@ -682,7 +685,7 @@ class WritingTest {
         assertNull(solParams.topP)
         assertTrue(solParams.autoContinueOnTruncate)
 
-        // Verify ChatWritingApi transmits temperature and top_p when overridden.
+        // The saved values survive switching, but Astra rejects sampling overrides.
         var sentTemp: Double? = null
         var sentTopP: Double? = null
         var sentMaxTokens = 0
@@ -693,7 +696,7 @@ class WritingTest {
             val body = Json.parseToJsonElement(buf.readUtf8()).jsonObject
             sentTemp = body["temperature"]?.jsonPrimitive?.doubleOrNull
             sentTopP = body["top_p"]?.jsonPrimitive?.doubleOrNull
-            sentMaxTokens = body["max_tokens"]?.jsonPrimitive?.int ?: 0
+            sentMaxTokens = body["max_completion_tokens"]?.jsonPrimitive?.int ?: 0
             val env = """{"choices":[{"finish_reason":"stop","message":{"content":"解析完成"}}]}"""
             Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(env.toResponseBody()).build()
@@ -711,8 +714,8 @@ class WritingTest {
             topP = astraParams.topP
         )
         assertEquals("解析完成", api.explainQuestion("q", "sys"))
-        assertEquals(0.35, sentTemp!!, 1e-6)
-        assertEquals(0.85, sentTopP!!, 1e-6)
+        assertNull(sentTemp)
+        assertNull(sentTopP)
         assertEquals(6000, sentMaxTokens)
 
         val reset = customized.resetModelOverride("openai", "gpt-6.3-astra")

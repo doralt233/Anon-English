@@ -113,7 +113,7 @@ fun AdaptivePlanScreen(
                         border = null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AccentColor,
-                            selectedLabelColor = Color.White,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                             containerColor = Track,
                             labelColor = Muted
                         ),
